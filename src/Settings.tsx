@@ -471,8 +471,8 @@ export function Settings({
                 </div>
                 <p className="quiet-note">
                   本机运行，资料不出电脑 · 源码公开，个人开店和企业经营均须事先取得书面商业授权；
-                  如需「AI 生图 + MCP 自动上新全流程」等商业增值定制（单独收费），均可通过项目仓库
-                  Issue 联系。
+                  如需「AI 生成平台对应的主图和详情页图片 + MCP
+                  自动上新全流程」等商业增值定制（单独收费），均可通过项目仓库 Issue 联系。
                 </p>
               </div>
               <div className="settings-actions">
