@@ -120,8 +120,12 @@ pnpm build
 
 在 [公开许可](LICENSE) 允许的范围内，可以使用、修改和分发原版或修改版。分发时须向接收方提供许可全文或许可网址，并原样转交 [NOTICE](NOTICE) 中以 `Required Notice:` 开头的每一行。许可列明的组织用途及法律允许的使用按相应规定处理。第三方组件适用各自的许可。
 
-如需商业授权，或咨询「AI 生成平台对应的主图和详情页图片 + MCP 自动上新全流程」、店铺/类目专项适配等增值定制服务，请直接通过 Issue 联系我们，具体授权与合作范围以双方书面约定为准。
+如需商业授权，或咨询「AI 生成平台对应的主图和详情页图片 + MCP 自动上新全流程」、店铺/类目专项适配等增值定制服务，请直接通过 Issue 或扫描下方微信二维码联系我们，具体授权与合作范围以双方书面约定为准。
 
 [通过 Issue 联系商业授权与定制合作](https://github.com/XXm222/ecommerce-batch-listing/issues/new)
+
+<p>
+  <img src="docs/assets/contact-wechat.png" width="180" alt="微信扫码联系商业授权与定制合作">
+</p>
 
 Required Notice: Copyright (c) 2026 商品运营台项目 (https://github.com/XXm222/ecommerce-batch-listing)
