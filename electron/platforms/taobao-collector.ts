@@ -3,6 +3,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import JSZip from 'jszip';
 import { BrowserBridge } from '../browser-bridge';
+import { ExecutionError } from '../execution';
 import { saveImage } from '../importer';
 import { exportProductWorkbook } from '../workbook-export';
 import { TAOBAO_LOGIN_URL, TAOBAO_WORKBENCH, TaobaoLogin } from './taobao-login';
@@ -19,7 +20,15 @@ import type { CollectionState, Product, Shop, ShopGoods } from '../../src/types'
  *   并与 DOM 表单读取互补融合；一口价单规格自动兜底生成默认 SKU。
  */
 const LIST_URL = 'https://myseller.taobao.com/home.htm/SellManage/on_sale';
-const ITEM_URL = 'https://sell.publish.tmall.com/tmall/itemEdit.htm?itemId=';
+const TAOBAO_ITEM_V2_URL = 'https://item.upload.taobao.com/sell/v2/publish.htm?itemId=';
+const TAOBAO_ITEM_PUBLISH_URL = 'https://item.publish.taobao.com/sell/publish.htm?itemId=';
+const TMALL_ITEM_URL = 'https://sell.publish.tmall.com/tmall/itemEdit.htm?itemId=';
+const EDIT_HOSTS = new Set([
+  'item.upload.taobao.com',
+  'item.publish.taobao.com',
+  'upload.taobao.com',
+  'sell.publish.tmall.com',
+]);
 const TRUSTED_ORIGINS = [
   TAOBAO_LOGIN_URL,
   'https://loginmyseller.taobao.com',
@@ -28,9 +37,111 @@ const TRUSTED_ORIGINS = [
   'https://qianniu.taobao.com',
   'https://sell.publish.tmall.com',
   'https://item.publish.taobao.com',
+  'https://item.upload.taobao.com',
   'https://upload.taobao.com',
 ];
 const PAGE_SIZE = 20;
+
+export type TaobaoShopChannel = 'taobao' | 'tmall' | '';
+
+/** 校验并规范化淘宝 / 天猫商品编辑页链接，拒绝非编辑域名或带凭据的地址。 */
+export function normalizeTaobaoEditUrl(raw: string): string {
+  let text = String(raw || '').trim();
+  if (!text) return '';
+  if (text.startsWith('//')) text = `https:${text}`;
+  try {
+    const parsed = new URL(text);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return '';
+    if (!EDIT_HOSTS.has(parsed.hostname.toLowerCase())) return '';
+    return parsed.href;
+  } catch {
+    return '';
+  }
+}
+
+/** 从编辑页或页面链接推断当前店铺归属通道（淘宝 C 店/企业店 vs 天猫店）。 */
+export function detectTaobaoShopChannel(urlOrUrls: string | string[]): TaobaoShopChannel {
+  const list = Array.isArray(urlOrUrls) ? urlOrUrls : [urlOrUrls];
+  let sawTmall = false;
+  for (const raw of list) {
+    const norm = normalizeTaobaoEditUrl(raw);
+    if (!norm) continue;
+    const host = new URL(norm).hostname.toLowerCase();
+    if (host === 'sell.publish.tmall.com') {
+      sawTmall = true;
+    } else {
+      return 'taobao';
+    }
+  }
+  return sawTmall ? 'tmall' : '';
+}
+
+/** 用同店铺已验证的编辑页地址作为模板，仅保留域名路径与目标商品 ID 参数（避免串入上件类目/草稿参数）。 */
+export function applyTaobaoEditUrlTemplate(templateUrl: string, goodsId: string): string {
+  const norm = normalizeTaobaoEditUrl(templateUrl);
+  const id = String(goodsId || '').trim();
+  if (!norm || !id) return '';
+  const parsed = new URL(norm);
+  const idParam = parsed.searchParams.has('itemId')
+    ? 'itemId'
+    : parsed.searchParams.has('item_num_id')
+      ? 'item_num_id'
+      : parsed.searchParams.has('id')
+        ? 'id'
+        : '';
+  if (!idParam) return '';
+  const clean = new URL(`${parsed.origin}${parsed.pathname}`);
+  clean.searchParams.set(idParam, id);
+  return clean.href;
+}
+
+/** 生成有序且去重的淘宝/天猫编辑页候选地址：优先真实链接与店铺已验证入口，默认淘宝优先、天猫兜底。 */
+export function buildTaobaoEditCandidates(
+  goodsId: string,
+  options: {
+    editUrl?: string;
+    preferredEditUrl?: string;
+    shopChannel?: TaobaoShopChannel;
+  } = {},
+): string[] {
+  const id = String(goodsId || '').trim();
+  if (!id) return [];
+  const candidates: string[] = [];
+  const push = (url: string) => {
+    const norm = normalizeTaobaoEditUrl(url);
+    if (norm && !candidates.includes(norm)) candidates.push(norm);
+  };
+
+  if (options.editUrl) push(options.editUrl);
+  if (options.preferredEditUrl) push(applyTaobaoEditUrlTemplate(options.preferredEditUrl, id));
+
+  const effectiveChannel =
+    options.shopChannel ||
+    detectTaobaoShopChannel([options.preferredEditUrl || '', options.editUrl || '']);
+
+  const fallbacks =
+    effectiveChannel === 'tmall'
+      ? [`${TMALL_ITEM_URL}${id}`, `${TAOBAO_ITEM_V2_URL}${id}`, `${TAOBAO_ITEM_PUBLISH_URL}${id}`]
+      : [`${TAOBAO_ITEM_V2_URL}${id}`, `${TAOBAO_ITEM_PUBLISH_URL}${id}`, `${TMALL_ITEM_URL}${id}`];
+
+  for (const url of fallbacks) push(url);
+  return candidates;
+}
+
+/** 识别天猫/淘宝发布页的跨平台或权限报错（例如淘宝店误跳天猫编辑页报「商品发布错误：商品类目未授权」）。 */
+export function detectTaobaoEditPageError(bodyText: string): string {
+  const text = String(bodyText || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!text) return '';
+  if (/商品发布错误/.test(text) && /商品类目未授权/.test(text)) {
+    return '商品发布错误：商品类目未授权';
+  }
+  const match = text.match(
+    /(商品类目未授权|商品发布错误|非天猫商家|无权(?:限)?(?:编辑|访问|发布|操作)|您没有权限|没有该商品|商品不存在|宝贝不存在|很抱歉，您查看的页面找不到了|页面不存在)/,
+  );
+  return match ? match[1] : '';
+}
 
 const SHOWN = `const shown=(e)=>{if(!e)return false;const b=e.getBoundingClientRect();return b.width>0&&b.height>0&&getComputedStyle(e).visibility!=='hidden';};`;
 const script = (body: string) => `(() => {${SHOWN}${body}})()`;
@@ -40,10 +151,13 @@ export const READ_LIST = script(
   `const t=(e)=>(e?.innerText||'').replace(/\\s+/g,' ').trim();` +
     `const rawRows=[...document.querySelectorAll('tr,[role="row"],.next-table-row,[data-row-key],[class*="table-row"],[class*="item-row"],[class*="goods-row"]')].filter(r=>shown(r)&&!r.closest('thead'));` +
     `const seen=new Set();const rows=[];` +
+    `const editHostRe=/^https?:\\/\\/(?:item\\.upload\\.taobao|item\\.publish\\.taobao|upload\\.taobao|sell\\.publish\\.tmall)\\.com\\//i;` +
     `for(const r of rawRows){` +
     `const text=t(r);if(!text)continue;` +
-    `const editLink=[...r.querySelectorAll('a[href]')].find(a=>/itemId=\\d+|goods_id=\\d+|编辑/i.test(a.href+' '+t(a)));` +
-    `const linkId=editLink?.href?.match(/[?&](?:itemId|id)=(\\d{6,})/i)?.[1]||'';` +
+    `const links=[...r.querySelectorAll('a[href]')];` +
+    `const editLink=links.find(a=>editHostRe.test(a.href))||links.find(a=>/编辑/.test(t(a))&&/^https?:/i.test(a.href));` +
+    `const idLink=editLink||links.find(a=>/[?&](?:itemId|item_num_id|goods_id|id)=\\d{6,}/i.test(a.href));` +
+    `const linkId=idLink?.href?.match(/[?&](?:itemId|item_num_id|goods_id|id)=(\\d{6,})/i)?.[1]||'';` +
     `const textId=text.match(/(?:商品|宝贝)?\\s*ID\\s*[:：]\\s*(\\d{6,})/i)?.[1]||'';` +
     `const keyAttr=(r.getAttribute('data-row-key')||'').trim();` +
     `const keyId=/^\\d{6,}$/.test(keyAttr)?keyAttr:'';` +
@@ -58,12 +172,14 @@ export const READ_LIST = script(
     `const priceCell=cells.find(c=>/^[¥￥]?\\s*\\d+(?:\\.\\d+)?/.test(c))||cells[1]||'';` +
     `rows.push({goodsId,title:(rawTitle||'').trim(),cells,price:priceCell,thumbnail:mainImg?mainImg.src:bgSrc,editUrl:editLink?.href||''});` +
     `}` +
+    `const pageLinks=[...document.querySelectorAll('a[href]')].map(a=>a.href||'');` +
+    `const shopChannel=pageLinks.some(h=>/^https?:\\/\\/(?:item\\.upload|item\\.publish|upload)\\.taobao\\.com\\//i.test(h))?'taobao':pageLinks.some(h=>/^https?:\\/\\/sell\\.publish\\.tmall\\.com\\//i.test(h))?'tmall':'';` +
     `const bodyText=t(document.body);` +
     `const totalMatch=bodyText.match(/共\\s*(\\d+)\\s*(?:件商品|件|条)/)||bodyText.match(/出售中\\s*[（(]\\s*(\\d+)\\s*[）)]/);` +
     `const pageMatch=bodyText.match(/\\b(\\d+)\\s*\\/\\s*(\\d+)\\b/);` +
     `const hasNext=!![...document.querySelectorAll('button,a')].find(el=>shown(el)&&!el.disabled&&el.getAttribute('aria-disabled')!=='true'&&(/^(?:下一页|下页|next)$/i.test(t(el))||el.classList.contains('next-next')));` +
     `const empty=/共\\s*0\\s*(?:件商品|件|条)|暂无(?:出售中)?商品|没有找到符合条件的商品/.test(bodyText);` +
-    `return {rows,total:totalMatch?Number(totalMatch[1]):null,pages:pageMatch?Number(pageMatch[2]):null,hasNext,empty,ready:rows.length>0||empty};`,
+    `return {rows,shopChannel,total:totalMatch?Number(totalMatch[1]):null,pages:pageMatch?Number(pageMatch[2]):null,hasNext,empty,ready:rows.length>0||empty};`,
 );
 
 /** 自动关闭千牛/天猫页面的营销公告、新手引导等遮挡弹窗（绝不误点删除/下架/提交等业务按钮）。 */
@@ -90,27 +206,37 @@ export const CLICK_NEXT_PAGE = script(
     `if(!btn)return false;btn.click();return true;`,
 );
 
-/** 抽取编辑页的商品资料（DOM 兜底）。 */
+/** 抽取编辑页的商品资料（DOM 兜底，兼容天猫与淘宝 C 店表单字段并识别发布错误页）。 */
 export const READ_ITEM = script(
   `const read=(id)=>{const r=document.getElementById('sell-field-'+id);if(!r)return null;` +
     `const i=[...r.querySelectorAll('input,textarea')].find(x=>shown(x)&&!['checkbox','radio','file','hidden'].includes(x.type));` +
     `return i?i.value:null;};` +
     `const imgs=(id)=>{const r=document.getElementById('sell-field-'+id);if(!r)return [];` +
     `return [...r.querySelectorAll('img')].map(i=>i.src).filter(s=>s&&!s.endsWith('.svg'));};` +
+    `const firstImgs=(ids)=>{for(const id of ids){const list=imgs(id);if(list.length)return list;}return [];};` +
     `const radioIndex=(id)=>{const r=document.getElementById('sell-field-'+id);if(!r)return null;` +
     `const rs=[...r.querySelectorAll('input[type=radio]')];const i=rs.findIndex(x=>x.checked);return i<0?null:i;};` +
+    `const titleInputFallback=()=>{const i=[...document.querySelectorAll('input[name="title"],textarea[name="title"]')].find(x=>shown(x));return i?i.value:null;};` +
+    `const title=read('title')||titleInputFallback();` +
+    `const bodyText=(document.body?.innerText||'').replace(/\\s+/g,' ').trim();` +
+    `const hasTitleField=!!document.getElementById('sell-field-title')||!!title;` +
+    `let pageError='';` +
+    `if(!hasTitleField&&bodyText){` +
+    `if(/商品发布错误/.test(bodyText)&&/商品类目未授权/.test(bodyText))pageError='商品发布错误：商品类目未授权';` +
+    `else{const em=bodyText.match(/(商品类目未授权|商品发布错误|非天猫商家|无权(?:限)?(?:编辑|访问|发布|操作)|您没有权限|没有该商品|商品不存在|宝贝不存在|很抱歉，您查看的页面找不到了|页面不存在)/);if(em)pageError=em[1];}` +
+    `}` +
     `const trs=[...document.querySelectorAll('#sell-field-sku table tbody tr')];` +
     `return JSON.stringify({` +
-    `title:read('title'),code:read('p-13021751'),outerId:read('outerId'),price:read('price'),quantity:read('quantity'),` +
+    `title,code:read('p-13021751'),outerId:read('outerId'),price:read('price'),quantity:read('quantity'),` +
     `category:(()=>{const r=document.getElementById('sell-field-category');return r?(r.innerText||'').replace(/\\s+/g,' ').trim():null;})(),` +
     `brand:(()=>{const r=document.getElementById('sell-field-p-20000');if(!r)return null;` +
     `const i=[...r.querySelectorAll('input')].filter(shown).find(x=>x.type==='text');return i?(i.value||'').trim()||null:null;})(),` +
-    `main:imgs('mainImagesGroup'),threeToFour:imgs('threeToFourImages'),detail:imgs('descRepublicOfSell'),whiteBg:imgs('yinHeWhiteBgImage'),` +
-    `extractWay:radioIndex('tmExtractWay'),deliveryTime:radioIndex('tmDeliveryTime'),shelfTime:radioIndex('shelfTime'),` +
+    `main:firstImgs(['mainImagesGroup','images','itemImages']),threeToFour:imgs('threeToFourImages'),detail:firstImgs(['descRepublicOfSell','desc','wirelessDesc']),whiteBg:imgs('yinHeWhiteBgImage'),` +
+    `extractWay:radioIndex('tmExtractWay')??radioIndex('extractWay'),deliveryTime:radioIndex('tmDeliveryTime')??radioIndex('deliveryTime'),shelfTime:radioIndex('shelfTime'),` +
     `location:(()=>{const r=document.getElementById('sell-field-location');if(!r)return null;` +
     `const t=(r.innerText||'').replace(/\\s+/g,' ').trim();` +
     `const m=t.match(/([^ ]+)\\s*\\/\\s*([^ ]+)\\s*$/);return m?{province:m[1],city:m[2]}:null;})(),` +
-    `auctionPoint:read('auctionPoint'),` +
+    `auctionPoint:read('auctionPoint'),pageUrl:location.href,pageError,` +
     `skus:trs.map(tr=>({props:[...tr.querySelectorAll('td.is-sale-prop')].map(td=>(td.innerText||'').replace(/\\s+/g,' ').trim()).filter(Boolean),` +
     `price:tr.querySelector('td.sell-sku-cell-money input')?.value??null,` +
     `qty:tr.querySelector('td.sell-sku-cell-number input')?.value??null}))});`,
@@ -204,12 +330,47 @@ export function extractTaobaoListFromJson(payload: unknown): {
             const imgText = pickText(
               rec.picUrl ?? rec.pic_url ?? rec.img ?? rec.itemImg ?? rec.mainImg ?? rec.image ?? '',
             );
-            const rawEdit = pickText(rec.editUrl ?? rec.editLink ?? rec.publishUrl ?? '');
-            const editUrl = /^https?:\/\//i.test(rawEdit)
-              ? rawEdit
-              : rawEdit.startsWith('//')
-                ? `https:${rawEdit}`
-                : '';
+            const directEdit = normalizeTaobaoEditUrl(
+              pickText(
+                rec.editUrl ??
+                  rec.editLink ??
+                  rec.editItemUrl ??
+                  rec.itemEditUrl ??
+                  rec.publishUrl ??
+                  rec.publishLink ??
+                  '',
+              ),
+            );
+            let editUrl = directEdit;
+            if (!editUrl) {
+              for (const actionKey of [
+                'operations',
+                'actions',
+                'buttons',
+                'operate',
+                'operates',
+                'btns',
+                'links',
+              ]) {
+                const list = rec[actionKey];
+                if (!Array.isArray(list)) continue;
+                for (const action of list) {
+                  if (!action || typeof action !== 'object') continue;
+                  const ao = action as Record<string, unknown>;
+                  const candidate = normalizeTaobaoEditUrl(
+                    pickText(ao.url ?? ao.href ?? ao.link ?? ao.actionUrl ?? ao.editUrl ?? ''),
+                  );
+                  if (!candidate) continue;
+                  const label = pickText(ao.text ?? ao.label ?? ao.title ?? ao.name ?? '');
+                  if (/编辑/.test(label)) {
+                    editUrl = candidate;
+                    break;
+                  }
+                  if (!editUrl) editUrl = candidate;
+                }
+                if (editUrl) break;
+              }
+            }
             items.set(goodsId, {
               goodsId,
               title: titleText,
@@ -408,6 +569,8 @@ export class TaobaoCollector {
   private controller?: AbortController;
   private bridge = new BrowserBridge(TAOBAO_WORKBENCH, TRUSTED_ORIGINS);
   private shop?: Shop;
+  private shopChannel: TaobaoShopChannel = '';
+  private preferredEditUrl = '';
   get busy() {
     return !!this.controller;
   }
@@ -530,6 +693,10 @@ export class TaobaoCollector {
   /** 读「出售中」整页列表（CDP 抓包优先 + 增强 DOM 兜底），逐页读完并核对总数。 */
   async list(shop: Shop): Promise<CollectionState> {
     this.begin();
+    if (this.shop?.id !== shop.id) {
+      this.shopChannel = '';
+      this.preferredEditUrl = '';
+    }
     this.shop = { ...shop };
     this.update({
       shopId: shop.id,
@@ -571,6 +738,7 @@ export class TaobaoCollector {
                 thumbnail: string;
                 editUrl: string;
               }[];
+              shopChannel?: TaobaoShopChannel;
               total: number | null;
               pages: number | null;
               hasNext: boolean;
@@ -620,32 +788,44 @@ export class TaobaoCollector {
           total = pageTotal;
         }
 
-        // 融合 DOM 与 CDP 抓包结果：优先保留列表行真实编辑链接与接口价格/原图。
+        // 融合 DOM 与 CDP 抓包结果：优先保留真实编辑链接与接口价格/原图，不再硬填天猫兜底链接。
         const pageIds: string[] = [];
         for (const row of dom.rows) {
           const fromNet = netById.get(row.goodsId);
+          const editUrl =
+            normalizeTaobaoEditUrl(row.editUrl) || normalizeTaobaoEditUrl(fromNet?.editUrl || '');
+          if (editUrl && !this.preferredEditUrl) this.preferredEditUrl = editUrl;
           pageIds.push(row.goodsId);
           all.set(row.goodsId, {
             goodsId: row.goodsId,
             title: fromNet?.title || row.title,
             thumbnail: normalizeTaobaoImageUrl(fromNet?.thumbnail || row.thumbnail),
             price: fromNet?.price || row.price || row.cells[1] || '',
-            editUrl: row.editUrl || fromNet?.editUrl || `${ITEM_URL}${row.goodsId}`,
+            editUrl,
           });
         }
         // 若 DOM 未抓全但 CDP 接口抓到了本页商品，一并补充。
         for (const item of net.items) {
           if (!all.has(item.goodsId)) {
+            const editUrl = normalizeTaobaoEditUrl(item.editUrl);
+            if (editUrl && !this.preferredEditUrl) this.preferredEditUrl = editUrl;
             pageIds.push(item.goodsId);
             all.set(item.goodsId, {
               goodsId: item.goodsId,
               title: item.title,
               thumbnail: item.thumbnail,
               price: item.price,
-              editUrl: item.editUrl || `${ITEM_URL}${item.goodsId}`,
+              editUrl,
             });
           }
         }
+        const detectedChannel =
+          detectTaobaoShopChannel(
+            [...all.values()].map((item) => item.editUrl || '').filter(Boolean),
+          ) ||
+          dom.shopChannel ||
+          '';
+        if (detectedChannel) this.shopChannel = detectedChannel;
 
         this.update({
           goods: [...all.values()],
@@ -723,37 +903,89 @@ export class TaobaoCollector {
     return { name, asset };
   }
 
-  /** 打开编辑页把一个商品抽成 Product（方案 B：CDP 网络抓包 + DOM 融合 + 单规格兜底）。 */
+  /** 打开编辑页把一个商品抽成 Product（方案 B：CDP 网络抓包 + DOM 融合 + 跨平台错误自动回退 + 单规格兜底）。 */
   private async readGoods(goods: ShopGoods, assetsDir: string) {
     this.guard();
-    await this.bridge.call('network', { cmd: 'start' }).catch(() => {});
-    const targetUrl =
-      goods.editUrl &&
-      /^https:\/\/(?:sell\.publish\.tmall|item\.publish\.taobao)\.com\//i.test(goods.editUrl)
-        ? goods.editUrl
-        : `${ITEM_URL}${goods.goodsId}`;
-    await this.bridge.navigate(targetUrl);
+    const candidates = buildTaobaoEditCandidates(goods.goodsId, {
+      editUrl: goods.editUrl,
+      preferredEditUrl: this.preferredEditUrl,
+      shopChannel: this.shopChannel,
+    });
+    let domRaw: Record<string, any> | null = null;
+    let lastPageError = '';
+    let prevFailedUrl = '';
 
-    const domRaw = await this.bridge.wait(
-      async () => {
+    for (let index = 0; index < candidates.length; index += 1) {
+      const candidateUrl = candidates[index];
+      const hasMore = index < candidates.length - 1;
+      const waitTimeout = index === 0 || !hasMore ? 20000 : 15000;
+      this.guard();
+      await this.bridge.call('network', { cmd: 'start' }).catch(() => {});
+      const navStartedAt = Date.now();
+      await this.bridge.navigate(candidateUrl);
+
+      let loaded: Record<string, any> | null = null;
+      try {
+        loaded = await this.bridge.wait<Record<string, any>>(
+          async () => {
+            this.guard();
+            await this.bridge.eval<number>(DISMISS_POPUPS).catch(() => 0);
+            const value = await this.bridge.eval<string>(READ_ITEM);
+            try {
+              const p = JSON.parse(value || '{}');
+              if (p.title) return p;
+              const pageError =
+                typeof p.pageError === 'string' && p.pageError.trim()
+                  ? p.pageError.trim()
+                  : detectTaobaoEditPageError(p.bodyText || '');
+              const pageUrl = typeof p.pageUrl === 'string' ? p.pageUrl : '';
+              const staleError =
+                !!prevFailedUrl && pageUrl === prevFailedUrl && Date.now() - navStartedAt < 1500;
+              if (pageError && !staleError) {
+                return { __pageError: pageError, pageUrl };
+              }
+            } catch {
+              /* ignore */
+            }
+            const net = await this.captureNetworkItem(goods.goodsId);
+            if (net?.title) return { ...net, __fromNetwork: true };
+            return false;
+          },
+          waitTimeout,
+          '商品编辑页未加载',
+        );
+      } catch (e) {
         this.guard();
-        await this.bridge.eval<number>(DISMISS_POPUPS).catch(() => 0);
-        const value = await this.bridge.eval<string>(READ_ITEM);
-        try {
-          const p = JSON.parse(value || '{}');
-          if (p.title) return p;
-        } catch {
-          /* ignore */
+        const isTimeout =
+          (e instanceof ExecutionError && e.code === 'page_timeout') ||
+          (e instanceof Error && e.message === '商品编辑页未加载');
+        if (!isTimeout || !hasMore) {
+          throw isTimeout && lastPageError ? Error(`商品编辑页未加载（${lastPageError}）`) : e;
         }
-        const net = await this.captureNetworkItem(goods.goodsId);
-        if (net?.title) return { ...net, __fromNetwork: true };
-        return false;
-      },
-      30000,
-      '商品编辑页未加载',
-    );
+        prevFailedUrl = candidateUrl;
+        continue;
+      }
+
+      if (loaded?.__pageError) {
+        lastPageError = String(loaded.__pageError);
+        prevFailedUrl = String(loaded.pageUrl || candidateUrl);
+        if (hasMore) continue;
+        throw Error(`商品编辑页未加载（${lastPageError}）`);
+      }
+
+      domRaw = loaded;
+      const workingUrl = normalizeTaobaoEditUrl(String(loaded?.pageUrl || '')) || candidateUrl;
+      this.preferredEditUrl = workingUrl;
+      const detectedChannel = detectTaobaoShopChannel(workingUrl);
+      if (detectedChannel) this.shopChannel = detectedChannel;
+      break;
+    }
+
+    if (!domRaw) {
+      throw Error(lastPageError ? `商品编辑页未加载（${lastPageError}）` : '商品编辑页未加载');
+    }
     const netRaw = domRaw.__fromNetwork ? domRaw : await this.captureNetworkItem(goods.goodsId);
-    const raw = {
+    const raw: Record<string, any> = {
       ...domRaw,
       title: domRaw.title || netRaw?.title || goods.title,
       code: domRaw.code || netRaw?.code || '',
@@ -904,6 +1136,10 @@ export class TaobaoCollector {
     assetsDir: string,
   ): Promise<{ product: Product; warnings: string[] }> {
     this.begin();
+    if (this.shop?.id !== shop.id) {
+      this.shopChannel = '';
+      this.preferredEditUrl = '';
+    }
     this.shop = { ...shop };
     try {
       await fs.mkdir(assetsDir, { recursive: true, mode: 0o700 });
