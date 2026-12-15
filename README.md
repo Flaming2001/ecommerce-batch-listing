@@ -13,9 +13,9 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/XXm222/ecommerce-batch-listing/releases/download/v0.1.70/GoodsWorkspace-0.1.70-win-x64.exe">↓ 下载 Windows x64</a></strong>
+  <strong><a href="https://github.com/XXm222/ecommerce-batch-listing/releases/download/v0.1.71/GoodsWorkspace-0.1.71-win-x64.exe">↓ 下载 Windows x64</a></strong>
   &nbsp; · &nbsp;
-  <strong><a href="https://github.com/XXm222/ecommerce-batch-listing/releases/download/v0.1.70/GoodsWorkspace-0.1.70-mac-arm64.dmg">↓ 下载 macOS · Apple Silicon</a></strong>
+  <strong><a href="https://github.com/XXm222/ecommerce-batch-listing/releases/download/v0.1.71/GoodsWorkspace-0.1.71-mac-arm64.dmg">↓ 下载 macOS · Apple Silicon</a></strong>
   &nbsp; · &nbsp;
   <a href="https://github.com/XXm222/ecommerce-batch-listing/releases/latest">版本说明与校验值</a>
   &nbsp; · &nbsp;
@@ -61,7 +61,7 @@
 
 ### 核心亮点与近期更新（v0.1.69 ～ 最新）
 
-- **淘宝 / 天猫（千牛）采集稳定性与店铺兼容升级（v0.1.70 + 最新）**：新增 3.5 秒空态防抖与等待期 CDP 网络轮询、14 层深层字段解包与营销/新手引导遮挡弹窗自动清理；兼容淘宝 C 店（`item.upload.taobao.com` / `item.publish.taobao.com`）与天猫编辑页自动识别，遇到跨平台「商品类目未授权」等错误页自动回退并记住当前店铺可用入口。
+- **淘宝 / 天猫（千牛）采集稳定性与店铺兼容升级（v0.1.70 ～ v0.1.71）**：新增 3.5 秒空态防抖与等待期 CDP 网络轮询、14 层深层字段解包与营销/新手引导遮挡弹窗自动清理；兼容淘宝 C 店（`item.upload.taobao.com` / `item.publish.taobao.com`）与天猫编辑页自动识别，遇到跨平台「商品类目未授权」等错误页自动回退并记住当前店铺可用入口。
 - **内置本机 MCP 协议通道（外部 Agent 接入）**：在「设置 → 连接与环境 → MCP 通道」一键启用并复制配置，即可让外部 AI Agent（Claude Desktop、Cursor、OpenClaw 等）通过本机 Streamable HTTP（`127.0.0.1:19527/mcp`，Bearer 密钥鉴权）调用 15 个高层业务工具——自主读取各平台模板规范、隔离采集店铺在售与详情、导入/维护商品资料库并安全保存至后台草稿箱（绝不直接发布，内置串店校验）。
 - **资料库与采集体验升级**：全站升级黑曜石极简视觉与宽屏自适应布局；商品资料支持一键切换目标平台、单件/批量删除商品、主图大图快览、编码一键复制与全局 `Ctrl + K` 快捷搜索；店铺商品采集新增商品预览弹窗、状态分段筛选、单件快捷「入库」与失败项「重试」。
 - **资料库采集入库与离线分享**：在「店铺商品采集」勾选在售商品点「存入资料库」，即可保存图片、规格、价格和库存（重复采集保留本地修改）；在「商品资料」点「批量导出资料」，可离线勾选 1–50 件导出为含图 Excel 或 ZIP。
