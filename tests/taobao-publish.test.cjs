@@ -21,6 +21,11 @@ const {
   taobaoImageProblems,
   taobaoImageSummary,
   taobaoSkuPlan,
+  TAOBAO_C_PUBLISH_AI_ENTRY,
+  TAOBAO_C_PUBLISH_V2_ENTRY,
+  TMALL_PUBLISH_ENTRY,
+  normalizeTaobaoPublishUrl,
+  buildTaobaoPublishEntries,
 } = require('../dist-electron/electron/platforms/taobao-publish.js');
 
 test('标题长度按汉字 2 字符计算', () => {
@@ -442,4 +447,25 @@ test('轮胎类目：乘用车轮胎能自动匹配天猫汽车轮胎并避开�
   ];
   assert.equal(matchTaobaoCategoryPath(candidates, '乘用车轮胎'), 1);
   assert.equal(matchTaobaoCategoryPath(['运动户外 >> 自行车外胎'], '乘用车轮胎'), -1);
+});
+
+test('淘宝发品入口：淘宝 C 店优先走 item.upload.taobao.com，天猫店优先走 sell.publish.tmall.com', () => {
+  assert.deepEqual(buildTaobaoPublishEntries(), [
+    TAOBAO_C_PUBLISH_AI_ENTRY,
+    TAOBAO_C_PUBLISH_V2_ENTRY,
+    TMALL_PUBLISH_ENTRY,
+  ]);
+  assert.deepEqual(buildTaobaoPublishEntries({ channel: 'tmall' }), [
+    TMALL_PUBLISH_ENTRY,
+    TAOBAO_C_PUBLISH_AI_ENTRY,
+    TAOBAO_C_PUBLISH_V2_ENTRY,
+  ]);
+  // 千牛工作台直接探测到的淘宝发布链接排在最前面
+  const detectedC = buildTaobaoPublishEntries({
+    publishUrl: '//item.upload.taobao.com/sell/v2/category.htm?from=qianniu',
+  });
+  assert.equal(detectedC[0], 'https://item.upload.taobao.com/sell/v2/category.htm?from=qianniu');
+  assert.equal(detectedC[1], TAOBAO_C_PUBLISH_AI_ENTRY);
+  // 拒绝非受信任域名
+  assert.equal(normalizeTaobaoPublishUrl('https://evil.example.com/sell/ai/category.htm'), '');
 });

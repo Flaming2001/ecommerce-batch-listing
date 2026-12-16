@@ -20,10 +20,69 @@ import type { Product, Shop, Task, TaskStep } from '../../src/types';
 
 // ─────────────────────────── 常量 ───────────────────────────
 
-export const TAOBAO_PUBLISH_ENTRY = 'https://sell.publish.tmall.com/tmall/ai/category.htm';
+export const TAOBAO_C_PUBLISH_AI_ENTRY = 'https://item.upload.taobao.com/sell/ai/category.htm';
+export const TAOBAO_C_PUBLISH_V2_ENTRY = 'https://item.upload.taobao.com/sell/v2/category.htm';
+export const TMALL_PUBLISH_ENTRY = 'https://sell.publish.tmall.com/tmall/ai/category.htm';
+export const TAOBAO_PUBLISH_ENTRY = TAOBAO_C_PUBLISH_AI_ENTRY;
+export const TAOBAO_C_ITEM_EDIT = 'https://item.upload.taobao.com/sell/v2/publish.htm';
 export const TAOBAO_ITEM_EDIT = 'https://sell.publish.tmall.com/tmall/itemEdit.htm';
 export const TAOBAO_DRAFT_LIST =
   'https://myseller.taobao.com/home.htm/SellManage/in_stock?current=1&pageSize=20';
+
+export const TAOBAO_PUBLISH_HOSTS = new Set([
+  'item.upload.taobao.com',
+  'item.publish.taobao.com',
+  'upload.taobao.com',
+  'sell.publish.tmall.com',
+]);
+
+export type TaobaoPublishChannel = 'taobao' | 'tmall';
+
+export function normalizeTaobaoPublishUrl(raw?: string | null): string {
+  const value = String(raw || '').trim();
+  if (!value) return '';
+  const withProto = value.startsWith('//') ? `https:${value}` : value;
+  try {
+    const parsed = new URL(withProto);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+    if (!TAOBAO_PUBLISH_HOSTS.has(parsed.hostname.toLowerCase())) return '';
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * 按店铺渠道生成发品页候选入口：
+ * - 若千牛工作台已探测到真实的「发布宝贝」链接，最优先使用；
+ * - 天猫店优先走 sell.publish.tmall.com，淘宝 C 店（及未知渠道）优先走 item.upload.taobao.com，
+ *   并在遇到跨平台错误页时自动回落到另一渠道。
+ */
+export function buildTaobaoPublishEntries(detected?: {
+  publishUrl?: string | null;
+  channel?: TaobaoPublishChannel | null;
+}): string[] {
+  const entries: string[] = [];
+  const push = (url?: string | null) => {
+    const norm = normalizeTaobaoPublishUrl(url);
+    if (norm && !entries.includes(norm)) entries.push(norm);
+  };
+  const detectedUrl = normalizeTaobaoPublishUrl(detected?.publishUrl);
+  if (detectedUrl) push(detectedUrl);
+
+  let channel: TaobaoPublishChannel = detected?.channel === 'tmall' ? 'tmall' : 'taobao';
+  if (!detected?.channel && detectedUrl) {
+    channel =
+      new URL(detectedUrl).hostname.toLowerCase() === 'sell.publish.tmall.com' ? 'tmall' : 'taobao';
+  }
+
+  const ordered =
+    channel === 'tmall'
+      ? [TMALL_PUBLISH_ENTRY, TAOBAO_C_PUBLISH_AI_ENTRY, TAOBAO_C_PUBLISH_V2_ENTRY]
+      : [TAOBAO_C_PUBLISH_AI_ENTRY, TAOBAO_C_PUBLISH_V2_ENTRY, TMALL_PUBLISH_ENTRY];
+  for (const url of ordered) push(url);
+  return entries;
+}
 
 /** 1:1 主图上限。超出部分会被系统分装到别的槽位，必须先裁到 5 张。 */
 export const TAOBAO_MAIN_IMAGE_LIMIT = 5;
@@ -381,6 +440,25 @@ export function taobaoImageSummary(
 
 const script = (body: string) => `(() => {${TB_SHOWN}${body}})()`;
 
+/** 读取当前千牛工作台上的真实发品链接与店铺渠道（淘宝 C 店 vs 天猫）。 */
+export const TB_DETECT_WORKBENCH_PUBLISH = script(
+  `const links=[...document.querySelectorAll('a[href]')].map(a=>a.href||'').filter(h=>/(?:item\\.upload\\.taobao\\.com|item\\.publish\\.taobao\\.com|upload\\.taobao\\.com|sell\\.publish\\.tmall\\.com)\\/(?:sell|tmall)\\//i.test(h));` +
+    `const publishUrl=links.find(h=>/category|publish|ai/i.test(h))||links[0]||'';` +
+    `const body=(document.body?.innerText||'').slice(0,4000);` +
+    `const isTmall=(publishUrl&&/sell\\.publish\\.tmall\\.com/i.test(publishUrl))||/天猫商家工作台|天猫商家中心/.test(body);` +
+    `const isTaobao=(publishUrl&&/taobao\\.com/i.test(publishUrl))||/淘宝卖家中心|千牛卖家工作台/.test(body);` +
+    `return {publishUrl,channel:isTmall?'tmall':(isTaobao?'taobao':null)};`,
+);
+
+/** 检查当前发品入口页状态：是否就绪，或命中跨平台权限错误页。 */
+export const TB_PUBLISH_ENTRY_STATE = script(
+  `const body=(document.body?.innerText||'').replace(/\\s+/g,' ').trim();` +
+    `const errMatch=body.match(/(?:商品发布错误|商品类目未授权|非天猫商家|不是天猫商家|仅限天猫商家|没有发布权限|无权访问此页面|暂无权限发布)[^。\\n]{0,60}/);` +
+    `const aiTab=document.querySelectorAll('.item-tab').length>0;` +
+    `const uploadReady=[...document.querySelectorAll('input[type=file]')].length>0;` +
+    `return {url:location.href,host:location.hostname,error:errMatch?errMatch[0]:'',aiTab,uploadReady};`,
+);
+
 /** 「确认，下一步」是否可用。 */
 export const TB_NEXT_READY = script(
   `const b=[...document.querySelectorAll('button')].filter(e=>shown(e)&&(e.innerText||'').trim()==='确认，下一步');return b.length===1&&!b[0].disabled;`,
@@ -431,9 +509,9 @@ export const TB_FORM_ERRORS = script(
     `return {total:Number(total),fields,dialogs};`,
 );
 
-/** 从成功页 URL 取商品 ID；没到成功页返回 null。 */
+/** 从成功页 URL 取商品 ID；没到成功页返回 null（兼容天猫 primaryId 与淘宝 itemId / id）。 */
 export const TB_SUCCESS_ID = script(
-  `const m=location.href.match(/success\\.htm\\?[^#]*primaryId=(\\d+)/);return m?{id:m[1],url:location.href}:null;`,
+  `const m=location.href.match(/success\\.htm\\?[^#]*(?:primaryId|itemId|id)=(\\d+)/i);return m?{id:m[1],url:location.href}:null;`,
 );
 
 // ─────────────────────────── 流程 ───────────────────────────
@@ -714,23 +792,61 @@ export class TaobaoPublish {
     const mainFiles = plan.main.map((name) => this.assetPath(product, name));
     const detailFiles = plan.detail.map((name) => this.assetPath(product, name));
 
-    // 2) 打开发品页并切到「以图发品」。
+    // 2) 打开发品页并切到「以图发品」（自动识别淘宝 C 店 vs 天猫入口，跨平台报错时自动切换）。
     await this.deps.step(
       '打开发品页',
       async () => {
-        await this.bridge.navigate(TAOBAO_PUBLISH_ENTRY);
-        await this.waitFor(
-          `document.querySelectorAll('.item-tab').length>0`,
-          30000,
-          '发品页未打开',
-        );
-        await this.clickUntil(
-          script(
-            `const e=[...document.querySelectorAll('.item-tab')].find(x=>shown(x)&&(x.innerText||'').trim()==='以图发品');if(!e)return '';e.setAttribute('__ATTR__','1');return '[__ATTR__]';`,
-          ),
-          `[...document.querySelectorAll('input[type=file]')].length>0`,
-          '切换到以图发品',
-        );
+        const detected = await this.bridge
+          .eval<{ publishUrl?: string; channel?: TaobaoPublishChannel | null }>(
+            TB_DETECT_WORKBENCH_PUBLISH,
+          )
+          .catch(() => ({ publishUrl: '', channel: null as TaobaoPublishChannel | null }));
+        const candidates = buildTaobaoPublishEntries(detected);
+        let lastError = '发品页未打开';
+        let opened = false;
+
+        for (const entryUrl of candidates) {
+          this.deps.guard();
+          await this.bridge.navigate(entryUrl);
+          try {
+            const state = await this.bridge.wait(
+              async () => {
+                this.deps.guard();
+                const s = await this.bridge.eval<{
+                  url: string;
+                  host: string;
+                  error: string;
+                  aiTab: boolean;
+                  uploadReady: boolean;
+                }>(TB_PUBLISH_ENTRY_STATE);
+                if (s?.error || s?.aiTab || s?.uploadReady) return s;
+                return false;
+              },
+              20000,
+              `发品页未打开（${entryUrl}）`,
+            );
+            if (state.error) {
+              lastError = `发品入口不匹配（${state.host}）：${state.error}`;
+              continue;
+            }
+            if (!state.uploadReady && state.aiTab) {
+              await this.clickUntil(
+                script(
+                  `const e=[...document.querySelectorAll('.item-tab')].find(x=>shown(x)&&(x.innerText||'').trim()==='以图发品');if(!e)return '';e.setAttribute('__ATTR__','1');return '[__ATTR__]';`,
+                ),
+                `[...document.querySelectorAll('input[type=file]')].length>0`,
+                '切换到以图发品',
+              );
+            }
+            opened = true;
+            break;
+          } catch (error) {
+            lastError = (error as Error).message || lastError;
+          }
+        }
+        if (!opened) {
+          throw new ExecutionError('form_changed', lastError, 'inspect_form', true);
+        }
       },
       STAGES['打开发品页'],
     );
@@ -968,35 +1084,65 @@ export class TaobaoPublish {
       STAGES['填写价格与库存'],
     );
 
-    // 8) 物流：提取方式、上架时间、发货时间、发货地。发货地必须级联到「市」。
+    // 8) 物流：提取方式、上架时间、发货时间、发货地。兼容天猫（tmExtractWay/tmDeliveryTime/auctionPoint）与淘宝 C 店字段。
     await this.deps.step(
       '填写物流与售后',
       async () => {
-        const mail = listing.extractWay === '电子交易凭证' ? '电子交易凭证' : '邮寄';
-        await this.clickUntil(
+        const fieldFlags = await this.bridge.eval<{
+          extractWayId: string;
+          deliveryTimeId: string;
+          hasShelfTime: boolean;
+          hasAuctionPoint: boolean;
+          hasLocation: boolean;
+        }>(
           script(
-            `const e=[...document.querySelectorAll('#sell-field-tmExtractWay label')].filter(shown).find(x=>(x.innerText||'').trim()===${JSON.stringify(mail)});if(!e)return '';e.setAttribute('__ATTR__','1');return '[__ATTR__]';`,
+            `const pick=(...ids)=>ids.find(id=>!!document.getElementById('sell-field-'+id))||'';` +
+              `return {extractWayId:pick('tmExtractWay','extractWay'),deliveryTimeId:pick('tmDeliveryTime','deliveryTime'),hasShelfTime:!!document.getElementById('sell-field-shelfTime'),hasAuctionPoint:!!document.getElementById('sell-field-auctionPoint'),hasLocation:!!document.getElementById('sell-field-location')};`,
           ),
-          `(() => {const r=document.getElementById('sell-field-tmExtractWay');const l=[...r.querySelectorAll('label')].find(x=>(x.innerText||'').trim()===${JSON.stringify(mail)});const b=l&&l.querySelector('input[type=checkbox]');return !!(b&&b.checked);})()`,
-          `提取方式=${mail}`,
         );
-        await this.pickRadioByLabel('shelfTime', listing.shelfTime, TAOBAO_SHELF_TIME_INDEX);
-        await this.pickRadioByLabel(
-          'tmDeliveryTime',
-          listing.deliveryTime,
-          TAOBAO_DELIVERY_TIME_INDEX,
-        );
+        const mail = listing.extractWay === '电子交易凭证' ? '电子交易凭证' : '邮寄';
+        if (fieldFlags.extractWayId) {
+          await this.clickUntil(
+            script(
+              `const e=[...document.querySelectorAll('#sell-field-${fieldFlags.extractWayId} label')].filter(shown).find(x=>(x.innerText||'').trim()===${JSON.stringify(mail)});if(!e)return '';e.setAttribute('__ATTR__','1');return '[__ATTR__]';`,
+            ),
+            `(() => {const r=document.getElementById('sell-field-${fieldFlags.extractWayId}');if(!r)return false;const l=[...r.querySelectorAll('label')].find(x=>(x.innerText||'').trim()===${JSON.stringify(mail)});const b=l&&l.querySelector('input[type=checkbox],input[type=radio]');return !!(b&&b.checked);})()`,
+            `提取方式=${mail}`,
+          );
+        }
+        if (fieldFlags.hasShelfTime) {
+          await this.pickRadioByLabel('shelfTime', listing.shelfTime, TAOBAO_SHELF_TIME_INDEX);
+        }
+        if (fieldFlags.deliveryTimeId) {
+          await this.pickRadioByLabel(
+            fieldFlags.deliveryTimeId,
+            listing.deliveryTime,
+            TAOBAO_DELIVERY_TIME_INDEX,
+          );
+        }
         // 运费承担：勾选「邮寄」后这一组单选才会出现，默认选中「卖家承担」。
         // 不写的话资料里的「买家承担」会被静默忽略，商品按包邮提交。
-        const freightBearer = await this.pickFreightBearer(listing.freightBearer);
-        // 返点比例：必填，默认 0.5；资料填了就必须写进去，否则恒为 0.5。
-        await this.typeInto(markInputScript('auctionPoint'), listing.auctionPoint);
-        await this.selectShippingOrigin(listing.originProvince, listing.originCity);
+        const freightBearer = fieldFlags.extractWayId
+          ? await this.pickFreightBearer(listing.freightBearer, fieldFlags.extractWayId)
+          : { picked: false };
+        // 返点比例：仅天猫必填（默认 0.5），淘宝 C 店页面没有该字段。
+        if (fieldFlags.hasAuctionPoint) {
+          await this.typeInto(markInputScript('auctionPoint'), listing.auctionPoint);
+        }
+        if (fieldFlags.hasLocation) {
+          await this.selectShippingOrigin(listing.originProvince, listing.originCity);
+        }
         this.check(
           'shipping',
           'passed',
-          `提取方式=${listing.extractWay}，上架时间=${listing.shelfTime}，发货时间=${listing.deliveryTime}，返点 ${listing.auctionPoint}%，发货地 ${listing.originProvince}/${listing.originCity}${
-            listing.originFromProduct ? '' : '（商品资料未填，用了兜底值，请核对）'
+          `提取方式=${listing.extractWay}，上架时间=${listing.shelfTime}，发货时间=${listing.deliveryTime}${
+            fieldFlags.hasAuctionPoint ? `，返点 ${listing.auctionPoint}%` : ''
+          }${
+            fieldFlags.hasLocation
+              ? `，发货地 ${listing.originProvince}/${listing.originCity}${
+                  listing.originFromProduct ? '' : '（商品资料未填，用了兜底值，请核对）'
+                }`
+              : ''
           }`,
         );
         this.check(
@@ -1147,6 +1293,11 @@ export class TaobaoPublish {
             true,
             errors,
           );
+        // 真正点击提交前再落盘保存意图：前期类目/表单失败不误标为「保存结果待核对」。
+        this.deps.patch(
+          { saveAttemptedAt: new Date().toISOString(), phase: '正在提交保存草稿' },
+          '已进入提交阶段',
+        );
         await this.clickOnce(
           `[...document.querySelectorAll('button')].filter(e=>shown(e)).find(e=>(e.innerText||'').trim()==='提交')`,
           '提交',
@@ -1647,10 +1798,13 @@ export class TaobaoPublish {
    * 运费承担：按文案选中「卖家承担」或「买家承担」。
    * 这一组单选只在勾选「邮寄」后才渲染，所以不用固定下标，避免依赖选项顺序。
    */
-  private async pickFreightBearer(bearer: string): Promise<{ picked: boolean }> {
+  private async pickFreightBearer(
+    bearer: string,
+    fieldId = 'tmExtractWay',
+  ): Promise<{ picked: boolean }> {
     const wanted = bearer === '买家承担' ? '买家承担' : '卖家承担';
     const label = (text: string) =>
-      `[...document.querySelectorAll('#sell-field-tmExtractWay label')].filter(shown).find(x=>(x.innerText||'').trim().startsWith(${JSON.stringify(text)}))`;
+      `[...document.querySelectorAll('#sell-field-${fieldId} label')].filter(shown).find(x=>(x.innerText||'').trim().startsWith(${JSON.stringify(text)}))`;
     const target = label(wanted);
     const checked = `(() => {const l=${target};const b=l&&l.querySelector('input');return !!(b&&(b.checked||b.type==='radio'));})()`;
     // 已经在目标状态就直接过（后台默认就是卖家承担）。
@@ -1661,7 +1815,7 @@ export class TaobaoPublish {
         script(
           `const e=${target};if(!e)return '';e.setAttribute('__ATTR__','1');return '[__ATTR__]';`,
         ),
-        `(() => {const l=${target};if(!l)return false;const b=l.querySelector('input');if(!b)return false;return b.checked||document.querySelectorAll('#sell-field-tmExtractWay input:checked').length>0;})()`,
+        `(() => {const l=${target};if(!l)return false;const b=l.querySelector('input');if(!b)return false;return b.checked||document.querySelectorAll('#sell-field-${fieldId} input:checked').length>0;})()`,
         `运费承担=${wanted}`,
       );
       return { picked: true };

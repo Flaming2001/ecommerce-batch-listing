@@ -166,6 +166,9 @@ export class TaobaoLogin {
       'https://myseller.taobao.com',
       'https://login.taobao.com',
       'https://loginmyseller.taobao.com',
+      'https://item.upload.taobao.com',
+      'https://upload.taobao.com',
+      'https://item.publish.taobao.com',
       'https://sell.publish.tmall.com',
       'https://www.taobao.com',
     ];

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -25,6 +25,12 @@ export function BrowserSetup({ status, checking, onCheck, onClose }: BrowserSetu
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
   const [folder, setFolder] = useState('');
+  const noticeRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (error || feedback) {
+      noticeRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [error, feedback]);
   const ready = status?.state === 'ready';
   const showInstallSteps = !status || status.state === 'extension_disconnected';
   const locked = checking || !!busy;
@@ -163,6 +169,21 @@ export function BrowserSetup({ status, checking, onCheck, onClose }: BrowserSetu
             ) : null}
           </div>
         </section>
+
+        {error || feedback ? (
+          <div ref={noticeRef} tabIndex={-1}>
+            {error ? (
+              <div className="error-message" role="alert">
+                {error}
+              </div>
+            ) : null}
+            {feedback ? (
+              <p className="browser-setup-feedback" role="status">
+                {feedback}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
 
         <details className="browser-install-guide" open={showInstallSteps}>
           <summary>
@@ -339,16 +360,6 @@ export function BrowserSetup({ status, checking, onCheck, onClose }: BrowserSetu
             Kimi 官方说明
           </button>
         </div>
-        {error ? (
-          <div className="error-message" role="alert">
-            {error}
-          </div>
-        ) : null}
-        {feedback ? (
-          <p className="browser-setup-feedback" role="status">
-            {feedback}
-          </p>
-        ) : null}
       </div>
     </Modal>
   );

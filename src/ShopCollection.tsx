@@ -230,7 +230,7 @@ export function ShopCollection({
               <option value="">{choices.length ? '选择来源店铺' : '请先添加店铺'}</option>
               {choices.map((s) => (
                 <option key={s.id} value={s.id}>
-                  {s.name}
+                  [{platformMeta(s.platform).label}] {s.name}
                 </option>
               ))}
             </select>

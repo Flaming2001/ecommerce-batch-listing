@@ -7,9 +7,11 @@ import { TAOBAO_LOGIN_URL, TAOBAO_WORKBENCH, TaobaoLogin } from './taobao-login'
 import { shopIdentityMessage } from './taobao-identity';
 import { platformMeta } from '../../src/platforms';
 import {
+  TAOBAO_C_ITEM_EDIT,
   TAOBAO_DRAFT_LIST,
   TAOBAO_ITEM_EDIT,
   TaobaoPublish,
+  normalizeTaobaoPublishUrl,
   type TaobaoPublishDeps,
 } from './taobao-publish';
 import type { BackendCheck, Shop, ShopLoginEvent, Task, TaskStep } from '../../src/types';
@@ -22,6 +24,8 @@ const TAOBAO_TRUSTED_ORIGINS = [
   'https://havanalogin.taobao.com',
   'https://login.taobao.com',
   'https://qianniu.taobao.com',
+  'https://item.upload.taobao.com',
+  'https://upload.taobao.com',
   'https://item.publish.taobao.com',
   'https://sell.publish.tmall.com',
 ];
@@ -178,7 +182,7 @@ export class TaobaoAdapter {
       if (reuseTab) {
         try {
           const host = await this.bridge.eval<string>('location.hostname');
-          if (typeof host === 'string' && /(^|\.)taobao\.com$/.test(host)) return;
+          if (typeof host === 'string' && /(^|\.)(taobao|tmall)\.com$/.test(host)) return;
         } catch {}
       }
       await this.bridge.connect();
@@ -224,12 +228,6 @@ export class TaobaoAdapter {
     );
 
     const publish = new TaobaoPublish(this.publishDeps());
-    // 提交前先落盘保存意图：一旦进程在提交过程中退出，恢复时只会读回、不会重复提交。
-    this.patch(
-      t,
-      { saveAttemptedAt: new Date().toISOString(), phase: '正在提交保存草稿' },
-      '已进入提交阶段',
-    );
     const saved = await publish.run(t, shop);
     await this.timed(t, '读回草稿', async () => await this.readback(t, saved.goodsId));
   }
@@ -252,8 +250,10 @@ export class TaobaoAdapter {
     }
     const facts = await this.bridge.eval<PageFacts>(
       `(() => {
-        const id=new URL(location.href).searchParams.get('id');
-        if(location.hostname!=='sell.publish.tmall.com'||id!==${JSON.stringify(t.goodsId)})
+        const params=new URL(location.href).searchParams;
+        const id=params.get('id')||params.get('itemId');
+        const hosts=['item.upload.taobao.com','item.publish.taobao.com','upload.taobao.com','sell.publish.tmall.com'];
+        if(!hosts.includes(location.hostname)||id!==${JSON.stringify(t.goodsId)})
           return {available:false,reason:'当前页面不是该商品的填写页'};
         const shown=e=>{if(!e)return false;const b=e.getBoundingClientRect();return b.width>0&&b.height>0&&getComputedStyle(e).visibility!=='hidden';};
         const text=e=>(e.innerText||e.textContent||'').replace(/\\s+/g,' ').trim();
@@ -282,7 +282,12 @@ export class TaobaoAdapter {
    */
   async recoverPage(_t: Task, _shop: Shop, action: PageRecovery): Promise<RecoveryResult> {
     if (!this.task?.goodsId) return { ok: false, message: '该任务还没有商品 ID，无法恢复页面' };
-    const formUrl = `${TAOBAO_ITEM_EDIT}?itemId=${encodeURIComponent(this.task.goodsId)}`;
+    const savedUrl = normalizeTaobaoPublishUrl(this.task.formUrl);
+    const baseEdit =
+      savedUrl && /sell\.publish\.tmall\.com/i.test(savedUrl)
+        ? TAOBAO_ITEM_EDIT
+        : TAOBAO_C_ITEM_EDIT;
+    const formUrl = savedUrl || `${baseEdit}?itemId=${encodeURIComponent(this.task.goodsId)}`;
     if (action === 'wait_form_ready') {
       await this.bridge.navigate(formUrl);
       await this.bridge.wait(
