@@ -531,6 +531,13 @@ export function apiCategory(value: unknown, category: string): Category {
     cats,
   };
 }
+export function parsePddShippingSeconds(shipping?: string | null): number | undefined {
+  const compact = String(shipping || '').replace(/\s+/g, '');
+  if (/^48小时(?:发货(?:及揽收)?)?$/.test(compact)) return 172800;
+  if (/^24小时(?:发货(?:及揽收)?)?$/.test(compact)) return 86400;
+  return undefined;
+}
+
 export function apiProperties(p: Product, template: Row): Row[] {
   const wanted = [
     ['品牌', p.brand],
@@ -545,13 +552,34 @@ export function apiProperties(p: Product, template: Row): Row[] {
   const result: Row[] = [];
   for (const [name, value] of wanted) {
     const matches = props.filter((x) => x.name_alias === name);
-    if (matches.length !== 1 || matches[0].control_type !== 1)
+    if (matches.length !== 1)
       throw new ExecutionError(
         'invalid_product',
         '当前API流程暂不能映射此类目属性：' + name,
         'edit_product',
       );
     const x = matches[0];
+    if (x.control_type === 0) {
+      const textValue = String(value || '').trim();
+      if (!textValue) continue;
+      result.push({
+        template_pid: id(x.id),
+        template_module_id: x.module,
+        ref_pid: id(x.ref_pid),
+        pid: id(x.pid),
+        vid: 0,
+        value: textValue,
+        value_unit: x.value_unit || '',
+        content: '',
+      });
+      continue;
+    }
+    if (x.control_type !== 1)
+      throw new ExecutionError(
+        'invalid_product',
+        '当前API流程暂不能映射此类目属性：' + name,
+        'edit_product',
+      );
     const values = rows(record(x.values, '属性选项').content, '属性选项').filter(
       (v) => v.value === value,
     );
@@ -933,12 +961,7 @@ export class PddApiDraft {
           '类目规则',
         );
         // Ordinary shipping labels and units are verified against the current rule list.
-        const seconds =
-          p.shipping === '48小时发货及揽收'
-            ? 172800
-            : p.shipping === '24小时发货及揽收'
-              ? 86400
-              : undefined;
+        const seconds = parsePddShippingSeconds(p.shipping);
         if (
           seconds === undefined ||
           !Array.isArray(rules.shipment_limit_second) ||

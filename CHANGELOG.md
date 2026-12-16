@@ -10,6 +10,7 @@
 
 ### 修复
 
+- 修复拼多多 API 发品的两处兼容问题：支持文本输入类类目属性（`control_type === 0`，如证件号/型号等不再报错），并兼容采集入库写入的 `48小时` / `24小时` 发货承诺口径。
 - 修复淘宝 C 店上传商品时误跳进天猫发布页（`sell.publish.tmall.com`）导致类目未授权失败的问题：发品前自动探测千牛工作台的真实发布入口与店铺渠道（淘宝 C 店优先 `item.upload.taobao.com`，天猫优先 `sell.publish.tmall.com`，命中跨平台权限错误页时自动切换兜底）；同步补齐 `item.upload.taobao.com` / `upload.taobao.com` 受信任域名与编辑页诊断兼容，并将 `saveAttemptedAt` 落盘时机修正为真正点击「提交」前，避免前期类目失败误显「保存结果待核对」。
 
 ### 变更

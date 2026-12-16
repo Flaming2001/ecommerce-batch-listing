@@ -9,6 +9,7 @@ const {
   apiInstallType,
   apiCategory,
   apiProperties,
+  parsePddShippingSeconds,
   assertApiMatrix,
   apiSkuMatches,
   PddApiDraft,
@@ -849,4 +850,51 @@ test('提交到店安装时必须同时写 goods_srv_templates，只发 srv_temp
   ]);
   assert.throws(() => apiSrvTemplates('store', '到店模版1'), /SIST_/);
   assert.throws(() => apiSrvTemplates('store', ''), /SIST_/);
+});
+
+test('拼多多 API 发品支持文本输入类类目属性（control_type=0）并兼容采集发货承诺口径', () => {
+  assert.equal(parsePddShippingSeconds('48小时发货及揽收'), 172800);
+  assert.equal(parsePddShippingSeconds('48小时'), 172800);
+  assert.equal(parsePddShippingSeconds('48 小时发货'), 172800);
+  assert.equal(parsePddShippingSeconds('24小时发货及揽收'), 86400);
+  assert.equal(parsePddShippingSeconds('24小时'), 86400);
+  assert.equal(parsePddShippingSeconds('72小时'), undefined);
+
+  const template = {
+    modules: [
+      {
+        id: 10,
+        propertys: [
+          {
+            id: 1001,
+            ref_pid: 1692,
+            pid: 505,
+            name_alias: '农药登记证号',
+            control_type: 0,
+            required: true,
+            value_unit: '',
+          },
+        ],
+      },
+    ],
+  };
+  const props = apiProperties(
+    {
+      ...product(),
+      attributes: [{ name: '农药登记证号', value: 'PD20260001' }],
+    },
+    template,
+  );
+  assert.deepEqual(props, [
+    {
+      template_pid: 1001,
+      template_module_id: 10,
+      ref_pid: 1692,
+      pid: 505,
+      vid: 0,
+      value: 'PD20260001',
+      value_unit: '',
+      content: '',
+    },
+  ]);
 });
