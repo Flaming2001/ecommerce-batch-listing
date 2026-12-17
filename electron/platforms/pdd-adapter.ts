@@ -729,12 +729,36 @@ export class PddAdapter {
     });
     await this.timed(t, '登录与核对店铺', async () => await this.login(shop, t, loginCheckOnly));
     if (t.executionMode === 'pdd_api') {
-      await new PddApiDraft(this.bridge, this.directory, () => this.checkIdentity(shop)).execute(
-        t,
-        shop,
-        context,
-      );
-      return;
+      try {
+        await new PddApiDraft(this.bridge, this.directory, () => this.checkIdentity(shop)).execute(
+          t,
+          shop,
+          context,
+        );
+        return;
+      } catch (error) {
+        if (
+          error instanceof ExecutionError &&
+          error.code === 'unsupported_category_spec' &&
+          !t.saveAttemptedAt
+        ) {
+          this.patch(
+            t,
+            {
+              executionMode: undefined,
+              previousGoodsIds: t.goodsId
+                ? [...new Set([...(t.previousGoodsIds || []), t.goodsId])]
+                : t.previousGoodsIds,
+              goodsId: undefined,
+              formUrl: undefined,
+              apiDraft: undefined,
+            },
+            '当前类目规格关联类目属性，自动切换为页面填写模式继续保存草稿',
+          );
+        } else {
+          throw error;
+        }
+      }
     }
     if (t.saveAttemptedAt) {
       await this.readback(t, shop);
