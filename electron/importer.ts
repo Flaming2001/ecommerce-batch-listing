@@ -428,7 +428,7 @@ export async function parseWorkbook(file: string, assetsDir?: string): Promise<P
       )
         throw new Error('规格清单表头缺失或重复，请使用完整模板');
       const entries = skuSheet.slice(headerIndex + 1).filter((row) => row.some(Boolean));
-      if (entries.length > 100) throw new Error('每件商品最多导入 100 个规格');
+      if (entries.length > 400) throw new Error('每件商品最多导入 400 个规格');
       p.skus = await Promise.all(
         entries.map(async (row, i) => {
           const value = (label: string) => row[header.indexOf(label)] || '';

@@ -280,7 +280,7 @@ export async function exportProductWorkbook(p: Product, template: string, assets
     r['@customHeight'] = '1';
     pictures[sheet].push({ row, col, ...saved });
   };
-  if (p.skus.length > 100) throw Error('每件商品最多导出 100 个规格');
+  if (p.skus.length > 400) throw Error('每件商品最多导出 400 个规格');
   // 轮辋直径按模板真实表头定位（新版模板在 J 列），表头没这一列就不写。
   const skuHeader = rows[1].find((r) => Number(r['@r']) === 4);
   const labelOf = (row: (typeof rows)[number][number], col: number) =>

@@ -100,7 +100,7 @@ export function sanitizeProducts(
         .some((existing) => existing.code === p.code && existing.id !== p.id)
     )
       throw new Error(`商品编码 ${p.code} 已存在，请编辑原商品`);
-    if (!Array.isArray(raw.skus) || raw.skus.length > 100) throw new Error('商品规格数量不正确');
+    if (!Array.isArray(raw.skus) || raw.skus.length > 400) throw new Error('商品规格数量不正确');
     p.skus = raw.skus.map((sku: Record<string, unknown>, index: number) => {
       const s: Record<string, string> = {};
       for (const key of ['spec', 'group', 'single', 'stock']) {

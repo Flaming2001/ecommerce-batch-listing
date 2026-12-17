@@ -956,8 +956,8 @@ export class DouyinCollector {
         groupsOf.set(String(value.id ?? ''), String(group.name ?? ''));
       }
     const prices = detail.spec_prices || [];
-    if (prices.length > 100)
-      throw Error(`这件商品有 ${prices.length} 个规格，超过模板一格一行的上限 100，请单独拆开处理`);
+    if (prices.length > 400)
+      throw Error(`这件商品有 ${prices.length} 个规格，超过模板一格一行的上限 400，请单独拆开处理`);
     const groups = detail.spec_detail?.specs || [];
     const single = groups.length === 1 ? groups[0] : undefined;
     product.skus = prices.map((price) => {

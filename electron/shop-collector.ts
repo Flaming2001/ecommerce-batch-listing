@@ -345,8 +345,9 @@ export function productFromPage(
     new Set(facts.specs).size !== facts.specs.length
   )
     throw Error('规格类型未能唯一读取，第一版支持最多两种区分方式');
-  if (!table.rows.length || table.rows.length > 100)
-    throw Error('规格数量未读取或超过当前 Excel 的 100 行上限');
+  if (!table.rows.length) throw Error('未读取到商品规格行，页面规格表可能尚未加载完成');
+  if (table.rows.length > 400)
+    throw Error(`这件商品共有 ${table.rows.length} 个规格，超过当前 Excel 的 400 行上限`);
   const col = (pattern: RegExp) => {
     const indexes = table.headers.flatMap((h, i) =>
       pattern.test(h.replace(/\s/g, '')) ? [i] : [],
@@ -876,7 +877,45 @@ export class ShopCollector {
         15000,
         '商品编辑页未加载',
       );
-      const table = parseSkuTable(await this.bridge.eval(`(${readSkuTable.toString()})()`));
+      const commit = await this.bridge.wait(
+        () => {
+          this.guard();
+          return this.capturedCommit(facts);
+        },
+        15000,
+        '未取得此商品实际库存与完整规格响应，未导出',
+      );
+      const expectedSkuCount =
+        isRecord(commit) &&
+        commit.success === true &&
+        isRecord(commit.result) &&
+        Array.isArray(commit.result.sku)
+          ? commit.result.sku.length
+          : 0;
+      let lastTable: SkuTable | undefined;
+      const table = await this.bridge
+        .wait(
+          async () => {
+            this.guard();
+            try {
+              const parsed = parseSkuTable(
+                await this.bridge.eval(`(${readSkuTable.toString()})()`),
+              );
+              if (!parsed.rows.length) return false;
+              lastTable = parsed;
+              if (expectedSkuCount > 0 && parsed.rows.length !== expectedSkuCount) return false;
+              return parsed;
+            } catch {
+              return false;
+            }
+          },
+          15000,
+          '未读取到商品规格表，页面可能尚未加载完成',
+        )
+        .catch((err) => {
+          if (lastTable) return lastTable;
+          throw err;
+        });
       const imageColumns = table.headers.flatMap((h, i) => (/预览图|规格图/.test(h) ? [i] : []));
       const skuImages =
         imageColumns.length === 1
@@ -886,21 +925,7 @@ export class ShopCollector {
           : [];
       const remote = await this.bridge.eval<any>(`(${readRemoteImages.toString()})()`);
       const settings = await this.bridge.eval(`(${readSavedSettings.toString()})()`);
-      const { product: p, warnings } = productFromPage(
-        g,
-        facts,
-        table,
-        settings,
-        remote,
-        await this.bridge.wait(
-          () => {
-            this.guard();
-            return this.capturedCommit(facts);
-          },
-          15000,
-          '未取得此商品实际库存与完整规格响应，未导出',
-        ),
-      );
+      const { product: p, warnings } = productFromPage(g, facts, table, settings, remote, commit);
       p.source = `拼多多采集：${this.shop!.name}；商品ID ${g.goodsId}；北京时间 ${new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}`;
       const downloaded = new Map<string, Asset>();
       const mainCopies = new Map<string, Asset>();
