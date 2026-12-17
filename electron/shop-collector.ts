@@ -345,9 +345,24 @@ export function productFromPage(
     new Set(facts.specs).size !== facts.specs.length
   )
     throw Error('规格类型未能唯一读取，第一版支持最多两种区分方式');
-  if (!table.rows.length) throw Error('未读取到商品规格行，页面规格表可能尚未加载完成');
-  if (table.rows.length > 400)
-    throw Error(`这件商品共有 ${table.rows.length} 个规格，超过当前 Excel 的 400 行上限`);
+  const detail =
+    isRecord(commit) && commit.success === true && isRecord(commit.result)
+      ? commit.result
+      : undefined;
+  const captured =
+    detail &&
+    String(detail.goods_id) === goods.goodsId &&
+    String(detail.id) === u.searchParams.get('id') &&
+    detail.goods_name === facts.title &&
+    Array.isArray(detail.sku)
+      ? detail.sku
+      : undefined;
+  const useCommitFallback = table.rows.length === 0 && !!captured && captured.length > 0;
+  if (!useCommitFallback) {
+    if (!table.rows.length) throw Error('未读取到商品规格行，页面规格表可能尚未加载完成');
+    if (table.rows.length > 400)
+      throw Error(`这件商品共有 ${table.rows.length} 个规格，超过当前 Excel 的 400 行上限`);
+  }
   const col = (pattern: RegExp) => {
     const indexes = table.headers.flatMap((h, i) =>
       pattern.test(h.replace(/\s/g, '')) ? [i] : [],
@@ -355,12 +370,12 @@ export function productFromPage(
     if (indexes.length !== 1) throw Error('规格表价格或库存列未能唯一读取');
     return indexes[0];
   };
-  const group = col(/^拼单价(?:[（(]元[）)])?$/),
-    single = col(/^单买价(?:[（(]元[）)])?$/),
-    stock = col(/^(?:当前)?库存(?:[（(]件[）)])?$/);
-  const skuCode = table.headers.findIndex((h) =>
-    /^(?:规格编码|SKU编码)$/.test(h.replace(/\s/g, '')),
-  );
+  const group = useCommitFallback ? -1 : col(/^拼单价(?:[（(]元[）)])?$/),
+    single = useCommitFallback ? -1 : col(/^单买价(?:[（(]元[）)])?$/),
+    stock = useCommitFallback ? -1 : col(/^(?:当前)?库存(?:[（(]件[）)])?$/);
+  const skuCode = useCommitFallback
+    ? -1
+    : table.headers.findIndex((h) => /^(?:规格编码|SKU编码)$/.test(h.replace(/\s/g, '')));
   const p = newProduct(facts.code || `PDD-${goods.goodsId}`, facts.title),
     warnings: string[] = [];
   p.templateFormat = '运营模板 v3';
@@ -401,28 +416,51 @@ export function productFromPage(
       throw Error(integer ? '实际库存未读取；空白不会作为零库存导出' : '规格价格未读取');
     return value;
   };
-  const detail =
-    isRecord(commit) && commit.success === true && isRecord(commit.result)
-      ? commit.result
-      : undefined;
-  const captured =
-    detail &&
-    String(detail.goods_id) === goods.goodsId &&
-    String(detail.id) === u.searchParams.get('id') &&
-    detail.goods_name === facts.title &&
-    Array.isArray(detail.sku)
-      ? detail.sku
-      : undefined;
   const combinations = new Set<string>();
   if (!captured) throw Error('未取得此商品实际库存与完整规格响应，未导出');
-  if (captured.length !== table.rows.length)
+  if (captured.length > 400)
+    throw Error(`这件商品共有 ${captured.length} 个规格，超过当前 Excel 的 400 行上限`);
+  if (!useCommitFallback && captured.length !== table.rows.length)
     throw Error('后台响应与页面规格数量不同，规格未读取完整，未导出');
   if (captured && typeof detail!.out_goods_sn === 'string' && detail!.out_goods_sn.trim()) {
     if (facts.code && facts.code !== detail!.out_goods_sn)
       throw Error('来源商品编码与页面不一致，未导出');
     p.code = detail!.out_goods_sn;
   }
-  p.skus = table.rows.map((row) => {
+  p.skus = useCommitFallback
+    ? captured.map((c) => {
+        if (!isRecord(c)) throw Error('后台规格响应结构不完整，未导出');
+        const rawSpecs = Array.isArray(c.spec) ? c.spec : [];
+        if (rawSpecs.length > 2)
+          throw Error('规格类型未能唯一读取，第一版支持最多两种区分方式');
+        const options = rawSpecs.map((v: any) => {
+          const name = String(v?.parent_name || '').trim();
+          const value = String(v?.spec_name || '').trim();
+          if (!name || !value) throw Error('规格组合未能完整读取');
+          return { name, value };
+        });
+        const key = JSON.stringify(options);
+        if (combinations.has(key)) throw Error('后台存在重复规格组合，未导出');
+        combinations.add(key);
+        if (
+          !Number.isSafeInteger(c.multi_price) ||
+          Number(c.multi_price) <= 0 ||
+          !Number.isSafeInteger(c.price) ||
+          Number(c.price) <= 0 ||
+          !Number.isSafeInteger(c.quantity) ||
+          Number(c.quantity) < 0
+        )
+          throw Error('后台规格价格或实际库存不完整，未导出');
+        return {
+          options,
+          spec: options.map((o) => `${o.name}:${o.value}`).join(' / ') || '默认规格',
+          group: (Number(c.multi_price) / 100).toFixed(2),
+          single: (Number(c.price) / 100).toFixed(2),
+          stock: String(c.quantity),
+          code: typeof c.out_sku_sn === 'string' ? c.out_sku_sn : '',
+        };
+      })
+    : table.rows.map((row) => {
     const options = facts.specs.map((name: string) => {
       const indexes = table.headers.flatMap((h, i) => (h === name ? [i] : []));
       if (indexes.length !== 1 || !row.cells[indexes[0]].text) throw Error('规格组合未能完整读取');
@@ -909,20 +947,32 @@ export class ShopCollector {
               return false;
             }
           },
-          15000,
+          expectedSkuCount > 0 ? 6000 : 15000,
           '未读取到商品规格表，页面可能尚未加载完成',
         )
         .catch((err) => {
-          if (lastTable) return lastTable;
+          if (lastTable && (expectedSkuCount === 0 || lastTable.rows.length === expectedSkuCount))
+            return lastTable;
+          if (expectedSkuCount > 0) return { headers: [], rows: [] } as SkuTable;
           throw err;
         });
       const imageColumns = table.headers.flatMap((h, i) => (/预览图|规格图/.test(h) ? [i] : []));
       const skuImages =
-        imageColumns.length === 1
+        table.rows.length && imageColumns.length === 1
           ? await this.bridge.eval<string[]>(
               `(${readSkuPictureCells.toString()})(${JSON.stringify(table.rows.map((row) => row.cells[imageColumns[0]].selector))})`,
             )
-          : [];
+          : !table.rows.length &&
+              isRecord(commit) &&
+              commit.success === true &&
+              isRecord(commit.result) &&
+              Array.isArray(commit.result.sku)
+            ? commit.result.sku.map((s: any) =>
+                typeof s?.thumb_url === 'string' && /^https:\/\//.test(s.thumb_url)
+                  ? s.thumb_url
+                  : '',
+              )
+            : [];
       const remote = await this.bridge.eval<any>(`(${readRemoteImages.toString()})()`);
       const settings = await this.bridge.eval(`(${readSavedSettings.toString()})()`);
       const { product: p, warnings } = productFromPage(g, facts, table, settings, remote, commit);

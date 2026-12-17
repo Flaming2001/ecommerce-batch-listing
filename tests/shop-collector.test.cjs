@@ -205,6 +205,26 @@ test('当前库存与库存增减分开读取，实际零库存保留并与响�
     /当前库存.*不一致/,
   );
 });
+test('页面规格表分表/虚拟滚动导致未读到行时，直接采用已核验的后台 commit.result.sku', () => {
+  const s = source();
+  s.commit.result.sku[0].out_sku_sn = '00002';
+  s.commit.result.sku[1].out_sku_sn = '00001';
+  const { product: p } = productFromPage(
+    s.goods,
+    s.facts,
+    { headers: [], rows: [] },
+    {},
+    s.remote,
+    s.commit,
+  );
+  assert.deepEqual(
+    p.skus.map((v) => [v.options.map((o) => o.value), v.group, v.single, v.stock, v.code]),
+    [
+      [['灰色', '20L'], '42.50', '45.50', '12', '00002'],
+      [['紫色', '10L'], '29.90', '31.90', '0', '00001'],
+    ],
+  );
+});
 test('list requires confirmed sale state, unique IDs, recognized pagination and safe image/editor origins', () => {
   const raw = {
     ready: true,
