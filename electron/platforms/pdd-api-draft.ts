@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { BrowserBridge } from '../browser-bridge';
 import { ExecutionError, type ExecutionContext } from '../execution';
 import { validateLocalImageFiles } from '../importer';
-import { isRecord, pddCategoryLeaf } from './pdd-page-scripts';
+import { isRecord, pddCategoryLeaf, pddCategorySegments } from './pdd-page-scripts';
 import { PDD_ANCHOR_READ, PDD_LOGIN_MATCH } from './pdd-identity';
 import type { Product, Shop, Task, BackendCheck } from '../../src/types';
 import { rimDiameterLabel } from '../../src/pdd-rim';
@@ -501,26 +501,108 @@ function stock(value: string): number {
 function skuKey(options: { name: string; value: string }[]) {
   return JSON.stringify(options.map(({ name, value }) => [name, value]).sort());
 }
-export function apiCategory(value: unknown, category: string): Category {
-  const leaf = pddCategoryLeaf(category);
-  const choices = rows(record(value, '类目').cat_info_v2_lists, '类目').filter((c) => {
-    const last = [1, 2, 3, 4]
-      .map((n) => c['cat_name_' + n])
-      .filter(Boolean)
-      .at(-1);
-    return c.optional === true && last === leaf;
+function catPathNames(c: Row): string[] {
+  return [1, 2, 3, 4].map((n) => String(c['cat_name_' + n] ?? '').trim()).filter(Boolean);
+}
+
+function matchCategoryPath(candidates: Row[], segments: string[]): Row[] {
+  if (segments.length <= 1) return candidates;
+  const parents = segments.slice(0, -1);
+  const exact = candidates.filter((c) => {
+    const names = catPathNames(c);
+    return names.length === segments.length && names.every((n, i) => n === segments[i]);
   });
-  const unique = [
+  if (exact.length === 1) return exact;
+  const suffix = candidates.filter((c) => {
+    const names = catPathNames(c);
+    if (names.length < segments.length) return false;
+    return names.slice(names.length - segments.length).every((n, i) => n === segments[i]);
+  });
+  if (suffix.length === 1) return suffix;
+  const subseq = candidates.filter((c) => {
+    const candidateParents = catPathNames(c).slice(0, -1);
+    let idx = 0;
+    for (const p of parents) {
+      let found = false;
+      while (idx < candidateParents.length) {
+        const cur = candidateParents[idx++];
+        if (cur === p || cur.includes(p) || p.includes(cur)) {
+          found = true;
+          break;
+        }
+      }
+      if (!found) return false;
+    }
+    return true;
+  });
+  if (subseq.length === 1) return subseq;
+  return candidates;
+}
+
+function matchCategoryByHint(
+  candidates: Row[],
+  hint?: { title?: string; audience?: string },
+): Row[] {
+  const text = `${hint?.audience || ''} ${hint?.title || ''}`.trim();
+  if (!text) return candidates;
+  if (/男女同款|情侣|中性/.test(text)) return candidates;
+  const hasChild = /童装|男童|女童|儿童|宝宝|婴幼|幼童|小童|中大童/.test(text);
+  const hasMen = /男装|男士|男款|男式|男生|中年男|爸爸装/.test(text);
+  const hasWomen = /女装|女士|女款|女式|女生|妈妈装|孕妇/.test(text);
+  if ([hasChild, hasMen, hasWomen].filter(Boolean).length !== 1) return candidates;
+  const matched = candidates.filter((c) => {
+    const parentStr = catPathNames(c).slice(0, -1).join('>');
+    if (hasChild) return /童装|母婴|儿童/.test(parentStr);
+    if (hasMen) return /男装|男鞋|男包/.test(parentStr);
+    if (hasWomen) return /女装|女鞋|女包/.test(parentStr);
+    return false;
+  });
+  return matched.length === 1 ? matched : candidates;
+}
+
+export function apiCategory(
+  value: unknown,
+  category: string,
+  hint?: { title?: string; audience?: string },
+): Category {
+  const segments = pddCategorySegments(category);
+  const leaf = segments.at(-1) || '';
+  const allRows = rows(record(value, '类目').cat_info_v2_lists, '类目');
+  const leafRows = allRows.filter((c) => catPathNames(c).at(-1) === leaf);
+  const choices = leafRows.filter((c) => c.optional === true);
+  let unique = [
     ...new Map(
       choices.map((c) => [JSON.stringify([1, 2, 3, 4].map((n) => c['cat_id_' + n])), c]),
     ).values(),
   ];
-  if (!leaf || unique.length !== 1)
+  if (unique.length > 1) {
+    unique = matchCategoryPath(unique, segments);
+  }
+  if (unique.length > 1) {
+    unique = matchCategoryByHint(unique, hint);
+  }
+  if (!leaf) {
+    throw new ExecutionError('invalid_product', '请填写商品类目', 'edit_product');
+  }
+  if (unique.length === 0) {
+    const message =
+      leafRows.length > 0
+        ? `当前店铺无权发布类目「${leaf}」（后台不可选），请检查店铺类目权限或更换类目`
+        : `店铺没有唯一可用的末级类目：${leaf}`;
+    throw new ExecutionError('invalid_product', message, 'edit_product');
+  }
+  if (unique.length > 1) {
+    const paths = unique
+      .map((c) => catPathNames(c).join(' > '))
+      .filter(Boolean)
+      .slice(0, 6)
+      .join(' / ');
     throw new ExecutionError(
       'invalid_product',
-      '店铺没有唯一可用的末级类目：' + leaf,
+      `店铺存在多个同名末级类目「${leaf}」，请在商品类目中填写完整路径，可选：${paths}`,
       'edit_product',
     );
+  }
   const c = unique[0],
     cats = [1, 2, 3, 4]
       .filter((n) => c['cat_id_' + n])
@@ -841,6 +923,7 @@ export class PddApiDraft {
         'get',
       ),
       p.category,
+      { title: p.title, audience: p.audience },
     );
     if (t.apiDraft?.categoryId && t.apiDraft.categoryId !== category.id)
       throw new ExecutionError('form_lost', '原API任务类目已变化，未重新分配编号', 'inspect_form');

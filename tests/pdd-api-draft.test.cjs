@@ -72,7 +72,7 @@ test('API金额按分转换，不接受额外小数或隐式格式', () => {
   assert.equal(apiCents('00119.99'), 11999);
   for (const value of ['-1', '1.001', '1e2', '', ' 1']) assert.throws(() => apiCents(value));
 });
-test('API类目按可用末级名称匹配，重复编号去重，同名不同路径拒绝', () => {
+test('API类目按可用末级名称匹配，重复编号去重，多路径按完整路径或明确人群消歧', () => {
   const c = {
     optional: true,
     cat_id_1: 1,
@@ -82,7 +82,53 @@ test('API类目按可用末级名称匹配，重复编号去重，同名不同�
   };
   assert.equal(apiCategory({ cat_info_v2_lists: [c, { ...c }] }, '旧路径 > 末级类目').id, 2);
   assert.throws(() => apiCategory({ cat_info_v2_lists: [c, { ...c, cat_id_1: 3 }] }, '末级类目'));
-  assert.throws(() => apiCategory({ cat_info_v2_lists: [{ ...c, optional: false }] }, '末级类目'));
+  assert.throws(
+    () => apiCategory({ cat_info_v2_lists: [{ ...c, optional: false }] }, '末级类目'),
+    /无权发布类目/,
+  );
+
+  const menJacket = {
+    optional: true,
+    cat_id_1: 10,
+    cat_name_1: '服饰箱包',
+    cat_id_2: 11,
+    cat_name_2: '男装',
+    cat_id_3: 101,
+    cat_name_3: '夹克',
+  };
+  const womenJacket = {
+    optional: true,
+    cat_id_1: 10,
+    cat_name_1: '服饰箱包',
+    cat_id_2: 12,
+    cat_name_2: '女装',
+    cat_id_3: 102,
+    cat_name_3: '夹克',
+  };
+  const kidsJacket = {
+    optional: true,
+    cat_id_1: 20,
+    cat_name_1: '母婴',
+    cat_id_2: 21,
+    cat_name_2: '童装',
+    cat_id_3: 103,
+    cat_name_3: '夹克',
+  };
+  const payload = { cat_info_v2_lists: [menJacket, womenJacket, kidsJacket] };
+  assert.equal(apiCategory(payload, '服饰箱包 > 男装 > 夹克').id, 101);
+  assert.equal(apiCategory(payload, '男装 > 夹克').id, 101);
+  assert.equal(
+    apiCategory(payload, '夹克', {
+      title: '男士夹克春季立领拉链外套字母刺绣宽松长袖松紧袖口休闲通勤上衣',
+    }).id,
+    101,
+  );
+  assert.equal(apiCategory(payload, '夹克', { title: '女童夹克春秋外套' }).id, 103);
+  assert.throws(
+    () => apiCategory(payload, '夹克', { title: '情侣男女同款夹克外套' }),
+    /服饰箱包 > 男装 > 夹克/,
+  );
+  assert.throws(() => apiCategory(payload, '夹克'), /填写完整路径/);
 });
 test('API拒绝不完整或重复的规格矩阵，不会增补可买组合', () => {
   const p = product();

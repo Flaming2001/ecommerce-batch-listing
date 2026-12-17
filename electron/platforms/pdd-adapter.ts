@@ -687,7 +687,7 @@ export class PddAdapter {
       async () => {
         this.guard();
         const result = await this.bridge.eval<{ count: number; path?: string }>(
-          `(${clickPddCategoryResult.toString()})(${JSON.stringify(leaf)})`,
+          `(${clickPddCategoryResult.toString()})(${JSON.stringify(category)})`,
         );
         if (result.count > 1)
           throw new NeedsUser(`后台有多个同名类目“${leaf}”，请在分类搜索结果中核对正确类目`);

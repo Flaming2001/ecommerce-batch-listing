@@ -22,14 +22,15 @@ export type SkuTable = {
 export type RemoteImages = { main: string[]; detail: string[] };
 export type SavedSettings = { reference?: string; shipping?: string; freight?: string };
 
+export function pddCategorySegments(category: string): string[] {
+  return String(category || '')
+    .split(/(?:[>＞→]+|->)/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
 export function pddCategoryLeaf(category: string): string {
-  return (
-    category
-      .split(/[>＞]+/)
-      .map((part) => part.trim())
-      .filter(Boolean)
-      .at(-1) || ''
-  );
+  return pddCategorySegments(category).at(-1) || '';
 }
 
 // These functions are serialized into the page. Keep them self-contained:
@@ -49,18 +50,65 @@ export function readPddCategoryLeaf(selectionPage = false): string {
     : '';
 }
 
-export function clickPddCategoryResult(leaf: string): { count: number; path?: string } {
-  const matches = [
+export function clickPddCategoryResult(category: string): { count: number; path?: string } {
+  const segments = String(category || '')
+    .split(/(?:[>＞→]+|->)/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const leaf = segments.at(-1) || '';
+  if (!leaf) return { count: 0 };
+  const parse = (e: HTMLElement) =>
+    e.innerText
+      .split(/[>＞]+/)
+      .map((part) => part.trim())
+      .filter(Boolean);
+  let matches = [
     ...document.querySelectorAll<HTMLElement>('[data-testid="beast-core-search-panel"] li'),
   ].filter(
     (e) =>
       e.getClientRects().length &&
       getComputedStyle(e).visibility !== 'hidden' &&
-      e.innerText
-        .split(/[>＞]+/)
-        .at(-1)
-        ?.trim() === leaf,
+      parse(e).at(-1) === leaf,
   );
+  if (matches.length > 1 && segments.length > 1) {
+    const exact = matches.filter((e) => {
+      const names = parse(e);
+      return names.length === segments.length && names.every((n, i) => n === segments[i]);
+    });
+    if (exact.length === 1) {
+      matches = exact;
+    } else {
+      const suffix = matches.filter((e) => {
+        const names = parse(e);
+        return (
+          names.length >= segments.length &&
+          names.slice(names.length - segments.length).every((n, i) => n === segments[i])
+        );
+      });
+      if (suffix.length === 1) {
+        matches = suffix;
+      } else {
+        const parents = segments.slice(0, -1);
+        const subseq = matches.filter((e) => {
+          const candidateParents = parse(e).slice(0, -1);
+          let idx = 0;
+          for (const p of parents) {
+            let found = false;
+            while (idx < candidateParents.length) {
+              const cur = candidateParents[idx++];
+              if (cur === p || cur.includes(p) || p.includes(cur)) {
+                found = true;
+                break;
+              }
+            }
+            if (!found) return false;
+          }
+          return true;
+        });
+        if (subseq.length === 1) matches = subseq;
+      }
+    }
+  }
   if (matches.length !== 1) return { count: matches.length };
   const path = matches[0].innerText.trim();
   matches[0].click();

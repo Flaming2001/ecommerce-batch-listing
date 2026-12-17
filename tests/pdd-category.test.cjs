@@ -105,10 +105,15 @@ test('适配器用末级名称搜索并确认已选分类，同名歧义给出�
     adapter.bridge.fill = async (_selector, value) => {
       ambiguous.input.value = value;
     };
-    await assert.rejects(
-      adapter.selectCategory(category),
-      (error) => error.code === 'form_changed' && /多个同名类目/.test(error.message),
-    );
-    assert.equal(ambiguous.selected(), '');
+    if (category === PATH) {
+      await adapter.selectCategory(category);
+      assert.equal(ambiguous.selected(), PATH);
+    } else {
+      await assert.rejects(
+        adapter.selectCategory(category),
+        (error) => error.code === 'form_changed' && /多个同名类目/.test(error.message),
+      );
+      assert.equal(ambiguous.selected(), '');
+    }
   }
 });
