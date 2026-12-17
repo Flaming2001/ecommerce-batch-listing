@@ -71,41 +71,47 @@ export function clickPddCategoryResult(category: string): { count: number; path?
       parse(e).at(-1) === leaf,
   );
   if (matches.length > 1 && segments.length > 1) {
-    const exact = matches.filter((e) => {
-      const names = parse(e);
-      return names.length === segments.length && names.every((n, i) => n === segments[i]);
-    });
-    if (exact.length === 1) {
-      matches = exact;
-    } else {
+    const narrow = (segs: string[]) => {
+      if (segs.length <= 1) return matches;
+      const exact = matches.filter((e) => {
+        const names = parse(e);
+        return names.length === segs.length && names.every((n, i) => n === segs[i]);
+      });
+      if (exact.length === 1) return exact;
       const suffix = matches.filter((e) => {
         const names = parse(e);
         return (
-          names.length >= segments.length &&
-          names.slice(names.length - segments.length).every((n, i) => n === segments[i])
+          names.length >= segs.length &&
+          names.slice(names.length - segs.length).every((n, i) => n === segs[i])
         );
       });
-      if (suffix.length === 1) {
-        matches = suffix;
-      } else {
-        const parents = segments.slice(0, -1);
-        const subseq = matches.filter((e) => {
-          const candidateParents = parse(e).slice(0, -1);
-          let idx = 0;
-          for (const p of parents) {
-            let found = false;
-            while (idx < candidateParents.length) {
-              const cur = candidateParents[idx++];
-              if (cur === p || cur.includes(p) || p.includes(cur)) {
-                found = true;
-                break;
-              }
+      if (suffix.length === 1) return suffix;
+      const parents = segs.slice(0, -1);
+      const subseq = matches.filter((e) => {
+        const candidateParents = parse(e).slice(0, -1);
+        let idx = 0;
+        for (const p of parents) {
+          let found = false;
+          while (idx < candidateParents.length) {
+            const cur = candidateParents[idx++];
+            if (cur === p || cur.includes(p) || p.includes(cur)) {
+              found = true;
+              break;
             }
-            if (!found) return false;
           }
-          return true;
-        });
-        if (subseq.length === 1) matches = subseq;
+          if (!found) return false;
+        }
+        return true;
+      });
+      return subseq.length === 1 ? subseq : matches;
+    };
+    const narrowed = narrow(segments);
+    if (narrowed.length === 1) {
+      matches = narrowed;
+    } else {
+      const collapsed = segments.filter((seg, i) => i === 0 || seg !== segments[i - 1]);
+      if (collapsed.length !== segments.length && collapsed.length > 1) {
+        matches = narrow(collapsed);
       }
     }
   }

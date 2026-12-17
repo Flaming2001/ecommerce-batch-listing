@@ -505,7 +505,7 @@ function catPathNames(c: Row): string[] {
   return [1, 2, 3, 4].map((n) => String(c['cat_name_' + n] ?? '').trim()).filter(Boolean);
 }
 
-function matchCategoryPath(candidates: Row[], segments: string[]): Row[] {
+function matchCategoryPathOnce(candidates: Row[], segments: string[]): Row[] {
   if (segments.length <= 1) return candidates;
   const parents = segments.slice(0, -1);
   const exact = candidates.filter((c) => {
@@ -537,6 +537,16 @@ function matchCategoryPath(candidates: Row[], segments: string[]): Row[] {
   });
   if (subseq.length === 1) return subseq;
   return candidates;
+}
+
+function matchCategoryPath(candidates: Row[], segments: string[]): Row[] {
+  const first = matchCategoryPathOnce(candidates, segments);
+  if (first.length === 1) return first;
+  const collapsed = segments.filter((seg, i) => i === 0 || seg !== segments[i - 1]);
+  if (collapsed.length !== segments.length && collapsed.length > 1) {
+    return matchCategoryPathOnce(candidates, collapsed);
+  }
+  return first;
 }
 
 function matchCategoryByHint(

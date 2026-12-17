@@ -117,6 +117,7 @@ test('API类目按可用末级名称匹配，重复编号去重，多路径按�
   const payload = { cat_info_v2_lists: [menJacket, womenJacket, kidsJacket] };
   assert.equal(apiCategory(payload, '服饰箱包 > 男装 > 夹克').id, 101);
   assert.equal(apiCategory(payload, '男装 > 夹克').id, 101);
+  assert.equal(apiCategory(payload, '男装 > 夹克 > 夹克').id, 101);
   assert.equal(
     apiCategory(payload, '夹克', {
       title: '男士夹克春季立领拉链外套字母刺绣宽松长袖松紧袖口休闲通勤上衣',
