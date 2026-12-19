@@ -630,6 +630,49 @@ export function parsePddShippingSeconds(shipping?: string | null): number | unde
   return undefined;
 }
 
+function extractPropertyOptions(x: Row, parentVids: Set<number>): Row[] {
+  const rawValues = record(x.values, '属性选项');
+  let list: Row[];
+  if (Array.isArray(rawValues.content)) {
+    list = rows(rawValues.content, '属性选项');
+  } else if (parentVids.size > 0) {
+    const collected: Row[] = [];
+    for (const pvid of parentVids) {
+      const bucket = rawValues[String(pvid)];
+      if (Array.isArray(bucket)) {
+        collected.push(...rows(bucket, '属性选项'));
+      } else if (isRecord(bucket) && Array.isArray(bucket.content)) {
+        collected.push(...rows(bucket.content, '属性选项'));
+      }
+    }
+    if (!collected.length) {
+      throw new ExecutionError(
+        'invalid_product',
+        '未找到匹配上级属性的选项：' + x.name_alias,
+        'edit_product',
+      );
+    }
+    list = collected;
+  } else {
+    list = rows(rawValues.content, '属性选项');
+  }
+  if (parentVids.size > 0) {
+    const hasParentLink = list.some(
+      (v) => v.parent_vid !== undefined || Array.isArray(v.parent_vids),
+    );
+    if (hasParentLink) {
+      const filtered = list.filter((v) => {
+        if (v.parent_vid !== undefined && parentVids.has(Number(v.parent_vid))) return true;
+        if (Array.isArray(v.parent_vids) && v.parent_vids.some((id) => parentVids.has(Number(id))))
+          return true;
+        return false;
+      });
+      if (filtered.length) return filtered;
+    }
+  }
+  return list;
+}
+
 export function apiProperties(p: Product, template: Row): Row[] {
   const wanted = [
     ['品牌', p.brand],
@@ -641,8 +684,8 @@ export function apiProperties(p: Product, template: Row): Row[] {
   const props: (Row & { module: number })[] = rows(template.modules, '属性模块').flatMap((m) =>
     rows(m.propertys, '属性').map((x) => ({ ...x, module: id(m.id) })),
   );
-  const result: Row[] = [];
-  for (const [name, value] of wanted) {
+  // Resolve parent attributes before child attributes (e.g. 适用汽车品牌 -> 适用车型)
+  const resolvedEntries = wanted.map(([name, value]) => {
     const matches = props.filter((x) => x.name_alias === name);
     if (matches.length !== 1)
       throw new ExecutionError(
@@ -651,11 +694,25 @@ export function apiProperties(p: Product, template: Row): Row[] {
         'edit_product',
       );
     const x = matches[0];
+    const parentPid = Number(x.parent_template_pid || 0);
+    return { name: String(name), value: String(value), x, parentPid };
+  });
+  resolvedEntries.sort((a, b) => (a.parentPid > 0 ? 1 : 0) - (b.parentPid > 0 ? 1 : 0));
+
+  const seenTemplatePids = new Set<number>();
+  const selectedVidsByTemplatePid = new Map<number, Set<number>>();
+  const result: Row[] = [];
+  for (const { name, value, x, parentPid } of resolvedEntries) {
+    const templatePid = id(x.id);
+    if (seenTemplatePids.has(templatePid))
+      throw new ExecutionError('invalid_product', '资料包含重复的类目属性', 'edit_product');
+    seenTemplatePids.add(templatePid);
+
     if (x.control_type === 0) {
-      const textValue = String(value || '').trim();
+      const textValue = value.trim();
       if (!textValue) continue;
       result.push({
-        template_pid: id(x.id),
+        template_pid: templatePid,
         template_module_id: x.module,
         ref_pid: id(x.ref_pid),
         pid: id(x.pid),
@@ -666,34 +723,76 @@ export function apiProperties(p: Product, template: Row): Row[] {
       });
       continue;
     }
-    if (x.control_type !== 1)
+    if (x.control_type !== 1 && x.control_type !== 2 && x.control_type !== 3)
       throw new ExecutionError(
         'invalid_product',
         '当前API流程暂不能映射此类目属性：' + name,
         'edit_product',
       );
-    const values = rows(record(x.values, '属性选项').content, '属性选项').filter(
-      (v) => v.value === value,
-    );
-    if (values.length !== 1)
+    const parentVids =
+      parentPid > 0
+        ? selectedVidsByTemplatePid.get(parentPid) || new Set<number>()
+        : new Set<number>();
+    const options = extractPropertyOptions(x, parentVids);
+    const maxChoose = Number(x.choose_max_num ?? x.max_select_num ?? 1);
+    const isMulti =
+      x.control_type === 2 ||
+      x.control_type === 3 ||
+      (x.control_type === 1 && Number.isFinite(maxChoose) && maxChoose > 1);
+    const exactMatch = options.filter((v) => v.value === value);
+    let picked: { vid: number; label: string }[];
+    if (exactMatch.length === 1) {
+      picked = [{ vid: id(exactMatch[0].vid), label: value }];
+    } else if (isMulti) {
+      const tokens = [
+        ...new Set(
+          value
+            .split(/[,，、;；]+/)
+            .map((s) => s.trim())
+            .filter(Boolean),
+        ),
+      ];
+      if (!tokens.length) continue;
+      if (Number.isFinite(maxChoose) && maxChoose > 0 && tokens.length > maxChoose) {
+        throw new ExecutionError(
+          'invalid_product',
+          `属性选项数量超过类目上限（最多 ${maxChoose} 项）：${name}`,
+          'edit_product',
+        );
+      }
+      picked = tokens.map((token) => {
+        const matches = options.filter((v) => v.value === token);
+        if (matches.length !== 1)
+          throw new ExecutionError(
+            'invalid_product',
+            '属性选项未唯一确认：' + name + ' / ' + token,
+            'edit_product',
+          );
+        return { vid: id(matches[0].vid), label: token };
+      });
+    } else {
       throw new ExecutionError(
         'invalid_product',
         '属性选项未唯一确认：' + name + ' / ' + value,
         'edit_product',
       );
-    result.push({
-      template_pid: id(x.id),
-      template_module_id: x.module,
-      ref_pid: id(x.ref_pid),
-      pid: id(x.pid),
-      vid: id(values[0].vid),
-      value: '',
-      value_unit: x.value_unit || '',
-      content: value,
-    });
+    }
+    const chosenVids = new Set<number>();
+    for (const item of picked) {
+      chosenVids.add(item.vid);
+      result.push({
+        template_pid: templatePid,
+        template_module_id: x.module,
+        ref_pid: id(x.ref_pid),
+        pid: id(x.pid),
+        vid: item.vid,
+        value: '',
+        value_unit: x.value_unit || '',
+        content: item.label,
+      });
+    }
+    selectedVidsByTemplatePid.set(templatePid, chosenVids);
   }
-  if (new Set(result.map((x) => x.template_pid)).size !== result.length)
-    throw new ExecutionError('invalid_product', '资料包含重复的类目属性', 'edit_product');
   for (const x of props)
     if (x.required === true && !result.some((v) => v.template_pid === x.id))
       throw new ExecutionError(
@@ -1395,7 +1494,11 @@ export class PddApiDraft {
             (a) =>
               a.id === x.template_pid &&
               rows(a.goods_properties, '已选属性').some(
-                (v) => v.vid === x.vid && v.v_value === x.content,
+                (v) =>
+                  v.vid === x.vid &&
+                  (x.vid === 0
+                    ? (v.v_value || v.value || '') === (x.value || x.content)
+                    : v.v_value === x.content),
               ),
           ),
         );

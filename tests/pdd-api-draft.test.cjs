@@ -945,3 +945,97 @@ test('拼多多 API 发品支持文本输入类类目属性（control_type=0）�
     },
   ]);
 });
+
+test('汽配大灯总成：支持父子级联多选属性（适用汽车品牌 -> 适用车型）与 3C 文本属性', () => {
+  const template = {
+    modules: [
+      {
+        id: 95148,
+        propertys: [
+          {
+            id: 706677,
+            ref_pid: 310,
+            pid: 5,
+            name_alias: '品牌',
+            control_type: 1,
+            required: false,
+            values: { content: [{ vid: 4643510, value: '无品牌/无注册商标' }] },
+          },
+          {
+            id: 706678,
+            ref_pid: 2335,
+            pid: 2335,
+            name_alias: '3C认证证书编号或自我声明编号',
+            control_type: 0,
+            required: false,
+          },
+          {
+            id: 706679,
+            ref_pid: 1255,
+            pid: 1255,
+            name_alias: '使用对象',
+            control_type: 1,
+            required: true,
+            values: { content: [{ vid: 994595, value: '专用' }] },
+          },
+          {
+            id: 706680,
+            ref_pid: 2694,
+            pid: 2694,
+            name_alias: '适用汽车品牌',
+            control_type: 1,
+            required: true,
+            values: {
+              content: [
+                { vid: 5001, value: '现代' },
+                { vid: 44282, value: 'KIA/起亚' },
+              ],
+            },
+          },
+          {
+            id: 706681,
+            ref_pid: 2698,
+            pid: 2698,
+            name_alias: '适用车型',
+            control_type: 2,
+            choose_max_num: 20,
+            parent_template_pid: 706680,
+            required: true,
+            values: {
+              content: [
+                { vid: 6001, value: '领动', parent_vid: 5001 },
+                { vid: 6002, value: '朗动', parent_vid: 5001 },
+                { vid: 9999, value: '领动', parent_vid: 44282 },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  };
+  const props = apiProperties(
+    {
+      ...product(),
+      brand: '无品牌/无注册商标',
+      attributes: [
+        // 故意把子属性写在父属性之前，验证自动先解析父属性再按 parent_vid 消歧
+        { name: '适用车型', value: '领动，朗动' },
+        { name: '适用汽车品牌', value: '现代' },
+        { name: '使用对象', value: '专用' },
+        { name: '3C认证证书编号或自我声明编号', value: '2025001109000917' },
+      ],
+    },
+    template,
+  );
+  const models = props.filter((x) => x.template_pid === 706681);
+  assert.deepEqual(
+    models.map((x) => [x.vid, x.content]),
+    [
+      [6001, '领动'],
+      [6002, '朗动'],
+    ],
+  );
+  const ccc = props.find((x) => x.template_pid === 706678);
+  assert.equal(ccc.vid, 0);
+  assert.equal(ccc.value, '2025001109000917');
+});
