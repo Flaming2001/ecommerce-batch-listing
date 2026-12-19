@@ -83,7 +83,7 @@
 
 ## 第一次保存草稿
 
-安装前可在[发布页](https://github.com/XXm222/ecommerce-batch-listing/releases/latest)核对文件名与校验值。当前 Windows x64 安装包未签名，macOS 安装包适用于 Apple 芯片，使用临时签名，尚未经过 Apple 公证。
+安装前可在[发布页](https://github.com/XXm222/ecommerce-batch-listing/releases/latest)核对文件名与校验值。当前 Windows x64 安装包未签名，macOS 安装包适用于 Apple 芯片，已通过 Developer ID 正式签名和 Apple 公证，并附加公证票据。
 
 1. **准备商品。** 打开「商品资料 → 模板下载」，选择平台并下载填写示例或空白模板。一件商品用一份工作簿，每种规格组合占一行。
 2. **导入并检查。** 点击「上传 Excel」或「选择文件夹」。核对主图顺序、规格图、价格和库存，点击「保存商品资料」。这一步只写入本机资料库。
