@@ -29,7 +29,7 @@ import { Worker } from 'node:worker_threads';
 import { Store } from './store';
 import type { ImportFailure } from './importer';
 import { prepareTasks, TaskRunner } from './task-runner';
-import { parseWorkbook } from './importer';
+import { parseWorkbook, saveImage } from './importer';
 import { pickShop } from './shop-pick';
 import { PlatformRegistry } from './platforms/registry';
 import { loadDouyinProfile, previewDouyinCategoryMapping } from './platforms/douyin-profile';
@@ -1591,29 +1591,125 @@ else {
             const code = typeof input.code === 'string' ? input.code.trim() : '';
             if (!code) throw new Error('商品编码 code 不能为空');
             const prev = existing.find((p) => (id && p.id === id) || p.code === code);
+            const images: Record<string, Asset> = { ...(prev?.images || {}) };
+            const newAssets: Asset[] = [];
+            const attachLocalImage = async (filePath: string, stem: string): Promise<string> => {
+              const trimmed = filePath.trim();
+              if (!trimmed) return '';
+              const asset = await saveImage(trimmed, assetsDir());
+              newAssets.push(asset);
+              const key = `${stem}.${asset.format}`;
+              images[key] = { ...asset, name: key };
+              return key;
+            };
+
+            let main = prev?.main ? [...prev.main] : [];
+            if (Array.isArray(input.mainImagePaths)) {
+              main = [];
+              const paths = input.mainImagePaths.filter(
+                (v): v is string => typeof v === 'string' && v.trim() !== '',
+              );
+              for (let i = 0; i < paths.length; i++) {
+                main.push(await attachLocalImage(paths[i], `main-${i + 1}`));
+              }
+            }
+
+            let detail = prev?.detail ? [...prev.detail] : [];
+            if (Array.isArray(input.detailImagePaths)) {
+              detail = [];
+              const paths = input.detailImagePaths.filter(
+                (v): v is string => typeof v === 'string' && v.trim() !== '',
+              );
+              for (let i = 0; i < paths.length; i++) {
+                detail.push(await attachLocalImage(paths[i], `detail-${i + 1}`));
+              }
+            }
+
             const normalizedSkus: Product['skus'] = Array.isArray(input.skus)
-              ? input.skus
-                  .filter((item): item is Record<string, unknown> =>
-                    Boolean(item && typeof item === 'object'),
-                  )
-                  .map((item) => ({
-                    spec: typeof item.spec === 'string' ? item.spec : '',
-                    group:
-                      typeof item.group === 'string' || typeof item.group === 'number'
-                        ? String(item.group)
-                        : '',
-                    single:
-                      typeof item.single === 'string' || typeof item.single === 'number'
-                        ? String(item.single)
-                        : '',
-                    stock:
-                      typeof item.stock === 'string' || typeof item.stock === 'number'
-                        ? String(item.stock)
-                        : '',
-                    ...(typeof item.code === 'string' ? { code: item.code } : {}),
-                    ...(typeof item.image === 'string' ? { image: item.image } : {}),
-                  }))
+              ? await Promise.all(
+                  input.skus
+                    .filter((item): item is Record<string, unknown> =>
+                      Boolean(item && typeof item === 'object'),
+                    )
+                    .map(async (item, index) => {
+                      const options = Array.isArray(item.options)
+                        ? item.options
+                            .filter((o): o is Record<string, unknown> =>
+                              Boolean(o && typeof o === 'object'),
+                            )
+                            .map((o) => ({
+                              name: typeof o.name === 'string' ? o.name.trim() : '',
+                              value: typeof o.value === 'string' ? o.value.trim() : '',
+                            }))
+                            .filter((o) => o.name && o.value)
+                        : undefined;
+                      const specFromOptions = options?.length
+                        ? options.map((o) => `${o.name}:${o.value}`).join(' / ')
+                        : '';
+                      let imageKey = typeof item.image === 'string' ? item.image.trim() : '';
+                      if (typeof item.imagePath === 'string' && item.imagePath.trim()) {
+                        imageKey = await attachLocalImage(item.imagePath, `sku-${index + 1}`);
+                      }
+                      return {
+                        spec:
+                          typeof item.spec === 'string' && item.spec.trim()
+                            ? item.spec.trim()
+                            : specFromOptions,
+                        ...(options?.length ? { options } : {}),
+                        group:
+                          typeof item.group === 'string' || typeof item.group === 'number'
+                            ? String(item.group)
+                            : '',
+                        single:
+                          typeof item.single === 'string' || typeof item.single === 'number'
+                            ? String(item.single)
+                            : '',
+                        stock:
+                          typeof item.stock === 'string' || typeof item.stock === 'number'
+                            ? String(item.stock)
+                            : '',
+                        ...(typeof item.code === 'string' ? { code: item.code } : {}),
+                        ...(imageKey ? { image: imageKey } : {}),
+                      };
+                    }),
+                )
               : prev?.skus || [];
+
+            const attributes = Array.isArray(input.attributes)
+              ? input.attributes
+                  .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
+                  .map((a) => ({
+                    name: typeof a.name === 'string' ? a.name.trim() : '',
+                    value:
+                      typeof a.value === 'string' || typeof a.value === 'number'
+                        ? String(a.value).trim()
+                        : '',
+                    required: Boolean(a.required),
+                  }))
+                  .filter((a) => a.name && a.value)
+              : prev?.attributes;
+
+            const rawServices =
+              input.services && typeof input.services === 'object'
+                ? (input.services as Record<string, unknown>)
+                : undefined;
+            const services = rawServices
+              ? {
+                  sevenDay:
+                    typeof rawServices.sevenDay === 'string'
+                      ? rawServices.sevenDay
+                      : prev?.services?.sevenDay || '',
+                  invoice:
+                    typeof rawServices.invoice === 'string'
+                      ? rawServices.invoice
+                      : prev?.services?.invoice || '',
+                  authenticity:
+                    typeof rawServices.authenticity === 'string'
+                      ? rawServices.authenticity
+                      : prev?.services?.authenticity || '',
+                }
+              : prev?.services;
+
             const merged: Product = {
               ...(prev || {}),
               id: prev?.id || id || randomUUID(),
@@ -1645,11 +1741,14 @@ else {
                   : prev?.templateFormat || 'v2',
               source: prev?.source || 'manual',
               demo: prev?.demo ?? false,
-              main: prev?.main || [],
-              detail: prev?.detail || [],
-              images: prev?.images || {},
+              main,
+              detail,
+              images,
+              ...(attributes ? { attributes } : {}),
+              ...(services ? { services } : {}),
               skus: normalizedSkus,
             };
+            if (newAssets.length) store.saveAssets(newAssets);
             const [sanitized] = sanitizeProducts(store, [merged]);
             store.saveProducts([sanitized]);
             emitWorkspaceChanged();

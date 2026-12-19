@@ -145,20 +145,29 @@ const TEMPLATE_FILES: Record<
 };
 
 export const LISTING_SOP_TEXT = [
-  '【电商批量上架助手 · 通用 Agent 自动上架操作指南】',
-  '本软件通过 MCP 暴露本机资料库与已登录浏览器通道，支持任意外部 Agent 自主完成「发现并分析模板 → 收集整理资料 → 本机自检补漏 → 自动写入店铺草稿箱」全流程。所有操作仅保存至后台草稿箱，绝不直接发布上架，且内置串店 ID 校验。',
+  '【电商批量上架助手 · 通用 Agent 自动整理与上架操作指南】',
+  '本软件通过 MCP 暴露本机资料库与已登录浏览器通道，支持任意外部 Agent 自主完成「读老品摸模板 → 整理零散素材与图片 → 本机自检补漏 → 自动写入店铺草稿箱」全流程。所有操作仅保存至后台草稿箱，绝不直接发布上架，且内置串店 ID 校验。',
+  '',
+  '【核心铁律：先读店铺已有商品摸清真实模板，再生成资料，严禁盲猜字段！】',
+  '面对客户只给「散图文件夹 / 型号清单 / 报价单」而没有标准 Excel 的场景，不同店铺的类目路径、必填/级联属性、运费模板名称、SKU 维度习惯差异极大。Agent 必须按以下顺序执行：',
   '',
   '标准 5 步工作流：',
   '1. 检查通道与店铺：调用 get_workspace_status 确认 browserConnected=true，再调用 list_shops 获取目标店铺的 shopId、platform 和 boundId。',
-  '2. 发现并分析上架模板：调用 list_templates 获取本机内置的各平台空白模板与示例 Excel 绝对路径；调用 get_template_spec(platform) 获取该平台的必填字段、SKU 规格结构、图片要求和 JSON 示例。你可以直接读取模板/示例 .xlsx 文件分析列结构，也可直接构造 JSON。',
-  '3. 收集与整理商品资料：',
-  '   - 若用户提供了原始报价单、文案、网页/文档或图片文件夹：请先提炼标题、类目、品牌、运费模板、发货时效、各 SKU 规格/团购价/单买价/库存，并核对主图与详情图。',
-  '   - 若要参考或搬运某家店铺已上架的在售商品：先调用 read_shop_listings(shopId) 读取在售摘要列表（MCP 使用独立隔离通道，不影响桌面「店铺商品采集」页面）；若需要某件商品的完整 SKU、类目、品牌、属性与图片，请调用 read_shop_listing_detail(shopId, goodsId, saveToLibrary?) 读取完整详情（支持拼多多/淘宝天猫/抖店），并可选一键存入本机资料库。',
-  '   - 两种入库方式任选其一：',
-  '     (a) 生成符合模板列的 .xlsx（或整理成「Excel + 图片」文件夹）后调用 import_paths(paths, autoSave=true) 批量导入；',
-  '     (b) 直接调用 upsert_product(code, title, category, brand, skus, templateFormat, ...) 写入或逐字段补全。',
-  '4. 本机自检补漏：检查 import_paths / upsert_product / list_products 返回的 complete、problems 和 missingSkuImages；若存在缺失项，向用户补充或用 upsert_product 修正，直到 complete=true。',
-  '5. 借用通道保存草稿并追踪：调用 save_to_draft(shopId, productIds) 启动自动填写与保存草稿；随后轮询 get_tasks(taskIds) 查看进度。若任务失败（error.message），按报错补齐商品资料后重新调用 save_to_draft；成功后向用户汇报后台草稿编号 goodsId，由人工最终核对发布。',
+  '2. 优先读店铺已有商品摸清真实字段模板（最重要）：',
+  '   - 先调用 read_shop_listings(shopId) 查看该店铺现有在售商品，挑选 1~2 件与待上新商品「同品类」的在售老品；',
+  '   - 调用 read_shop_listing_detail(shopId, goodsId) 读取该老品的完整真实结构（独立隔离通道，不影响桌面采集页），重点提取：',
+  '     ① 精确完整类目路径（category，如「汽车/用品/配件/改装 > 汽车零配件 > 照明系统 > 大灯总成」）；',
+  '     ② 店铺真实在用的 brand、freight（运费模板名）、shipping（发货承诺）、discount（满件折扣）、services（7天无理由等）；',
+  '     ③ 该类目实际使用的 attributes 名称与精确选项值（含父子级联属性如「使用对象=专用 → 适用汽车品牌=现代 → 适用车型=途胜」、文本属性如「3C认证证书编号或自我声明编号」）；',
+  '     ④ SKU 维度命名习惯（skus[].options，如 2 维「型号×颜色」或 1 维「型号」）以及是否要求每条 SKU 都配规格图。',
+  '   - 仅当目标店铺为全新空白店（无任何在售品）时，再回退调用 list_templates / get_template_spec(platform) 参考平台通用模板。',
+  '3. 整理散图/素材并直接入库（无需手拼 Excel）：',
+  '   - 扫描用户提供的本地图片目录，按文件名与画面用途自动区分：主图/轮播图（mainImagePaths）、详情图（detailImagePaths）、以及对应各 SKU 的规格图（skus[].imagePath）；',
+  '   - 结合第 2 步从老品学到的字段模板，直接调用 upsert_product 一步入库：传入 code、title、category、brand、freight、shipping、reference、discount、services、attributes、skus（含 options 与 imagePath）、mainImagePaths、detailImagePaths。软件会自动校验图片尺寸/格式并写入本机素材库；',
+  '   - 若用户本身已有标准 .xlsx 商品表，也可直接调用 import_paths(paths, autoSave=true) 批量导入。',
+  '   - 若价格/库存/3C 编号等业务参数用户尚未提供，请向用户确认后再提交，或明确标注为草稿测试价并提醒用户核对。',
+  '4. 本机自检补漏：检查 upsert_product / import_paths / list_products 返回的 complete、problems 和 missingSkuImages；若存在缺失项，用 upsert_product 补齐直到 complete=true。',
+  '5. 借用通道保存草稿并追踪：调用 save_to_draft(shopId, productIds) 启动自动填写与保存草稿；随后轮询 get_tasks(taskIds) 查看进度。若任务报错（如某类目属性选项名略有差异），按 error.message 用 upsert_product 修正后重新调用 save_to_draft；成功后向用户汇报后台草稿编号 goodsId，由人工最终核对发布。',
 ].join('\n');
 
 function buildTemplateSpec(platform: PlatformId, templatesDir: string) {
@@ -194,21 +203,38 @@ function buildTemplateSpec(platform: PlatformId, templatesDir: string) {
       main: '主图至少 1 张（建议 3~5 张，800x800 以上方图）',
       detail: '详情图至少 1 张（介绍材质、参数、实拍等）',
       skuImage:
-        '多规格建议每个 SKU 关联规格图；可通过商品文件夹或 Excel 内嵌图随 import_paths 一并导入',
+        '多规格建议每个 SKU 关联规格图；可直接通过 upsert_product 的 skus[].imagePath 传入本机图片绝对路径，或随 import_paths 导入',
       folderTip:
-        '使用 import_paths 导入整个商品文件夹时，可将主图、详情图与 .xlsx 放在同一目录或按子目录归类，软件会自动识别并绑定图片资产。',
+        '散图文件夹场景推荐直接用 upsert_product 传入 mainImagePaths / detailImagePaths / skus[].imagePath 免 Excel 一步入库；若已有 Excel 也可通过 import_paths 导入。',
     },
     upsertExample: {
       code: 'DEMO-001',
       title: '示例商品标题 静音耐磨舒适款 现货速发',
       ...(platform === 'douyin' ? { shortTitle: '示例短标题' } : {}),
       category: '乘用车轮胎',
-      brand: '示例品牌',
+      brand: '无品牌/无注册商标',
       freight: '全国包邮',
-      shipping: '48小时',
+      shipping: '48小时发货及揽收',
       reference: '598',
+      discount: '9.9',
+      services: { sevenDay: '按平台规则', invoice: '否', authenticity: '否' },
+      attributes: [{ name: '使用对象', value: '专用' }],
+      mainImagePaths: ['C:/path/to/main-1.png'],
+      detailImagePaths: ['C:/path/to/detail-1.png'],
       templateFormat: files.format,
-      skus: [{ spec: '标准款', group: '399', single: '459', stock: '100', code: 'DEMO-001-A' }],
+      skus: [
+        {
+          options: [
+            { name: '型号', value: '普通' },
+            { name: '颜色', value: '左-主驾' },
+          ],
+          group: '399',
+          single: '459',
+          stock: '100',
+          code: 'DEMO-001-A',
+          imagePath: 'C:/path/to/sku-1.png',
+        },
+      ],
     },
   };
 }
@@ -337,7 +363,7 @@ const TOOL_DEFINITIONS = [
   {
     name: 'upsert_product',
     description:
-      '新建或更新一条商品资料并保存到本机资料库（按 id 或 code 匹配已有商品并合并字段），返回更新后的商品摘要与剩余缺失项。',
+      '新建或更新一条商品资料并保存到本机资料库（按 id 或 code 匹配已有商品并合并字段）。支持直接传入本机图片绝对路径（mainImagePaths / detailImagePaths / skus[].imagePath）、自定义类目属性（attributes）和多维规格（skus[].options），无需手拼 Excel 即可完成散图素材入库；返回更新后的商品摘要与剩余缺失项。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -345,14 +371,48 @@ const TOOL_DEFINITIONS = [
         code: { type: 'string', description: '商品编码（必填，同一资料库内唯一）' },
         title: { type: 'string', description: '商品标题' },
         shortTitle: { type: 'string', description: '抖店短标题（可选）' },
-        category: { type: 'string', description: '商品类目名称或完整类目路径' },
-        brand: { type: 'string', description: '品牌名称' },
-        specName: { type: 'string', description: '规格维度名称（如 尺寸 / 颜色）' },
-        freight: { type: 'string', description: '运费模板名称' },
-        shipping: { type: 'string', description: '发货承诺（如 48小时）' },
-        reference: { type: 'string', description: '参考价 / 市场价' },
-        discount: { type: 'string', description: '满件折扣（可选）' },
+        category: { type: 'string', description: '商品类目名称或完整类目路径（优先参考同店在售老品）' },
+        brand: { type: 'string', description: '品牌名称（如 无品牌/无注册商标）' },
+        material: { type: 'string', description: '材质（可选）' },
+        audience: { type: 'string', description: '适用人群（可选）' },
+        foldable: { type: 'string', description: '是否可折叠（可选）' },
+        freight: { type: 'string', description: '运费模板名称（优先参考同店在售老品）' },
+        shipping: { type: 'string', description: '发货承诺（如 48小时发货及揽收）' },
+        reference: { type: 'string', description: '参考价 / 市场价（须高于最高单买价）' },
+        discount: { type: 'string', description: '满2件折扣（如 9.9，可选）' },
         expectedShop: { type: 'string', description: '目标店铺名称提示（可选）' },
+        services: {
+          type: 'object',
+          description: '服务承诺（可选）',
+          properties: {
+            sevenDay: { type: 'string', description: '7天无理由退货：是 / 否 / 按平台规则' },
+            invoice: { type: 'string', description: '正品发票：是 / 否' },
+            authenticity: { type: 'string', description: '假一赔十：是 / 否' },
+          },
+        },
+        attributes: {
+          type: 'array',
+          description:
+            '自定义类目属性数组（含父子级联属性如 使用对象/适用汽车品牌/适用车型、文本属性如 3C认证证书编号等）',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string', description: '后台精确属性名称' },
+              value: { type: 'string', description: '后台精确选项值或文本值（多选可用逗号分隔）' },
+            },
+            required: ['name', 'value'],
+          },
+        },
+        mainImagePaths: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '本机主图/轮播图绝对路径数组（PNG/JPEG，自动校验并拷入素材库）',
+        },
+        detailImagePaths: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '本机详情图绝对路径数组（PNG/JPEG，自动校验并拷入素材库）',
+        },
         templateFormat: {
           type: 'string',
           enum: ['v2', 'taobao-v1', 'douyin-v1'],
@@ -360,15 +420,28 @@ const TOOL_DEFINITIONS = [
         },
         skus: {
           type: 'array',
-          description: '规格 SKU 数组',
+          description: '规格 SKU 数组（支持 1~2 维 options 与本机规格图路径 imagePath）',
           items: {
             type: 'object',
             properties: {
-              spec: { type: 'string' },
-              group: { type: 'string' },
-              single: { type: 'string' },
-              stock: { type: 'string' },
-              code: { type: 'string' },
+              spec: { type: 'string', description: '规格描述（若传了 options 可留空自动拼接）' },
+              options: {
+                type: 'array',
+                description: '多维规格数组，如 [{name:"型号",value:"普通"},{name:"颜色",value:"左-主驾"}]',
+                items: {
+                  type: 'object',
+                  properties: {
+                    name: { type: 'string' },
+                    value: { type: 'string' },
+                  },
+                  required: ['name', 'value'],
+                },
+              },
+              group: { type: 'string', description: '拼单价 / 销售价' },
+              single: { type: 'string', description: '单买价（拼多多须 >= 拼单价）' },
+              stock: { type: 'string', description: '库存数量' },
+              code: { type: 'string', description: 'SKU 编码（可选）' },
+              imagePath: { type: 'string', description: '本机规格图绝对路径（可选，自动校验入库）' },
             },
           },
         },
