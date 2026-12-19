@@ -631,8 +631,9 @@ export function parsePddShippingSeconds(shipping?: string | null): number | unde
 }
 
 function extractPropertyOptions(x: Row, parentVids: Set<number>): Row[] {
-  const rawValues = record(x.values, '属性选项');
-  let list: Row[];
+  if (!isRecord(x.values)) return [];
+  const rawValues = x.values;
+  let list: Row[] = [];
   if (Array.isArray(rawValues.content)) {
     list = rows(rawValues.content, '属性选项');
   } else if (parentVids.size > 0) {
@@ -645,24 +646,25 @@ function extractPropertyOptions(x: Row, parentVids: Set<number>): Row[] {
         collected.push(...rows(bucket.content, '属性选项'));
       }
     }
-    if (!collected.length) {
-      throw new ExecutionError(
-        'invalid_product',
-        '未找到匹配上级属性的选项：' + x.name_alias,
-        'edit_product',
-      );
-    }
     list = collected;
   } else {
-    list = rows(rawValues.content, '属性选项');
+    // Fallback: flatten any array buckets inside values (e.g. parent-keyed maps when parent not set)
+    for (const val of Object.values(rawValues)) {
+      if (Array.isArray(val)) {
+        for (const item of val) if (isRecord(item) && 'vid' in item) list.push(item);
+      } else if (isRecord(val) && Array.isArray(val.content)) {
+        for (const item of val.content) if (isRecord(item) && 'vid' in item) list.push(item);
+      }
+    }
   }
-  if (parentVids.size > 0) {
+  if (parentVids.size > 0 && list.length) {
     const hasParentLink = list.some(
-      (v) => v.parent_vid !== undefined || Array.isArray(v.parent_vids),
+      (v) => v.parent_vid !== undefined || v.pvid !== undefined || Array.isArray(v.parent_vids),
     );
     if (hasParentLink) {
       const filtered = list.filter((v) => {
         if (v.parent_vid !== undefined && parentVids.has(Number(v.parent_vid))) return true;
+        if (v.pvid !== undefined && parentVids.has(Number(v.pvid))) return true;
         if (Array.isArray(v.parent_vids) && v.parent_vids.some((id) => parentVids.has(Number(id))))
           return true;
         return false;
@@ -686,15 +688,16 @@ export function apiProperties(p: Product, template: Row): Row[] {
   );
   // Resolve parent attributes before child attributes (e.g. 适用汽车品牌 -> 适用车型)
   const resolvedEntries = wanted.map(([name, value]) => {
-    const matches = props.filter((x) => x.name_alias === name);
+    let matches = props.filter((x) => x.name_alias === name);
+    if (!matches.length) matches = props.filter((x) => x.name === name);
     if (matches.length !== 1)
       throw new ExecutionError(
         'invalid_product',
-        '当前API流程暂不能映射此类目属性：' + name,
+        `当前API流程暂不能映射此类目属性：${name}（模板匹配 ${matches.length} 项）`,
         'edit_product',
       );
     const x = matches[0];
-    const parentPid = Number(x.parent_template_pid || 0);
+    const parentPid = Number(x.parent_template_pid || x.parent_pid || 0);
     return { name: String(name), value: String(value), x, parentPid };
   });
   resolvedEntries.sort((a, b) => (a.parentPid > 0 ? 1 : 0) - (b.parentPid > 0 ? 1 : 0));
@@ -723,22 +726,24 @@ export function apiProperties(p: Product, template: Row): Row[] {
       });
       continue;
     }
-    if (x.control_type !== 1 && x.control_type !== 2 && x.control_type !== 3)
-      throw new ExecutionError(
-        'invalid_product',
-        '当前API流程暂不能映射此类目属性：' + name,
-        'edit_product',
-      );
     const parentVids =
       parentPid > 0
         ? selectedVidsByTemplatePid.get(parentPid) || new Set<number>()
         : new Set<number>();
     const options = extractPropertyOptions(x, parentVids);
+    if (!options.length)
+      throw new ExecutionError(
+        'invalid_product',
+        `当前API流程暂不能映射此类目属性：${name}（control_type=${String(x.control_type)}，无可选列表）`,
+        'edit_product',
+      );
     const maxChoose = Number(x.choose_max_num ?? x.max_select_num ?? 1);
     const isMulti =
       x.control_type === 2 ||
       x.control_type === 3 ||
-      (x.control_type === 1 && Number.isFinite(maxChoose) && maxChoose > 1);
+      x.is_multi === true ||
+      x.multiple === true ||
+      (Number.isFinite(maxChoose) && maxChoose > 1);
     const exactMatch = options.filter((v) => v.value === value);
     let picked: { vid: number; label: string }[];
     if (exactMatch.length === 1) {
