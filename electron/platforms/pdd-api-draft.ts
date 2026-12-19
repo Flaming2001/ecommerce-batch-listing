@@ -721,6 +721,266 @@ function collectTemplateProperties(template: Row): {
   return { topLevel, all: [...byId.values()] };
 }
 
+const SUB_PROPERTY = '/draco-ms/mms/template/property/sub-property/v4';
+const PROPERTY_RULE = '/draco-ms/mms/template/property/rule';
+
+function extractDynamicProperties(payload: unknown, fallbackModule: number): (Row & { module: number })[] {
+  const found: (Row & { module: number })[] = [];
+  const seen = new Set<number>();
+  const walk = (node: unknown, moduleId: number, depth = 0) => {
+    if (!node || typeof node !== 'object' || depth > 8) return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, moduleId, depth + 1);
+      return;
+    }
+    const obj = node as Row;
+    const nextModule =
+      typeof obj.id === 'number' && Array.isArray(obj.propertys) ? id(obj.id) : moduleId;
+    if (
+      typeof obj.id === 'number' &&
+      typeof obj.ref_pid === 'number' &&
+      (typeof obj.name_alias === 'string' || typeof obj.name === 'string')
+    ) {
+      if (!seen.has(obj.id)) {
+        seen.add(obj.id);
+        found.push({ ...obj, module: nextModule });
+      }
+    }
+    for (const [k, v] of Object.entries(obj)) {
+      if (k === 'goods_properties' || k === 'spec_module') continue;
+      if (v && typeof v === 'object') walk(v, nextModule, depth + 1);
+    }
+  };
+  walk(payload, fallbackModule, 0);
+  return found;
+}
+
+function wantedPropertyPairs(p: Product): [string, string][] {
+  return (
+    [
+      ['品牌', p.brand],
+      ['材质', p.material],
+      ['适用人群', p.audience],
+      ['是否可折叠', p.foldable],
+      ...(p.attributes || []).map((a) => [a.name, a.value]),
+    ] as [string, string | undefined][]
+  )
+    .filter(([, v]) => Boolean(v))
+    .map(([k, v]) => [String(k), String(v)]);
+}
+
+function resolveSingleProperty(
+  name: string,
+  value: string,
+  x: Row & { module: number },
+  parentVids: Set<number>,
+): { rows: Row[]; vids: Set<number> } {
+  const templatePid = id(x.id);
+  if (x.control_type === 0) {
+    const textValue = value.trim();
+    if (!textValue) return { rows: [], vids: new Set<number>() };
+    return {
+      rows: [
+        {
+          template_pid: templatePid,
+          template_module_id: x.module,
+          ref_pid: id(x.ref_pid),
+          pid: id(x.pid),
+          vid: 0,
+          value: textValue,
+          value_unit: x.value_unit || '',
+          content: '',
+        },
+      ],
+      vids: new Set<number>(),
+    };
+  }
+  const options = extractPropertyOptions(x, parentVids);
+  if (!options.length)
+    throw new ExecutionError(
+      'invalid_product',
+      `当前API流程暂不能映射此类目属性：${name}（control_type=${String(x.control_type)}，无可选列表）`,
+      'edit_product',
+    );
+  const maxChoose = Number(x.choose_max_num ?? x.max_select_num ?? 1);
+  const isMulti =
+    x.control_type === 2 ||
+    x.control_type === 3 ||
+    x.is_multi === true ||
+    x.multiple === true ||
+    (Number.isFinite(maxChoose) && maxChoose > 1);
+  const exactMatch = options.filter((v) => v.value === value);
+  let picked: { vid: number; label: string }[];
+  if (exactMatch.length === 1) {
+    picked = [{ vid: id(exactMatch[0].vid), label: value }];
+  } else if (isMulti) {
+    const tokens = [
+      ...new Set(
+        value
+          .split(/[,，、;；]+/)
+          .map((s) => s.trim())
+          .filter(Boolean),
+      ),
+    ];
+    if (!tokens.length) return { rows: [], vids: new Set<number>() };
+    if (Number.isFinite(maxChoose) && maxChoose > 0 && tokens.length > maxChoose) {
+      throw new ExecutionError(
+        'invalid_product',
+        `属性选项数量超过类目上限（最多 ${maxChoose} 项）：${name}`,
+        'edit_product',
+      );
+    }
+    picked = tokens.map((token) => {
+      const matches = options.filter((v) => v.value === token);
+      if (matches.length !== 1)
+        throw new ExecutionError(
+          'invalid_product',
+          '属性选项未唯一确认：' + name + ' / ' + token,
+          'edit_product',
+        );
+      return { vid: id(matches[0].vid), label: token };
+    });
+  } else {
+    throw new ExecutionError(
+      'invalid_product',
+      '属性选项未唯一确认：' + name + ' / ' + value,
+      'edit_product',
+    );
+  }
+  const chosenVids = new Set<number>();
+  const built: Row[] = [];
+  for (const item of picked) {
+    chosenVids.add(item.vid);
+    built.push({
+      template_pid: templatePid,
+      template_module_id: x.module,
+      ref_pid: id(x.ref_pid),
+      pid: id(x.pid),
+      vid: item.vid,
+      value: '',
+      value_unit: x.value_unit || '',
+      content: item.label,
+    });
+  }
+  return { rows: built, vids: chosenVids };
+}
+
+async function resolveDynamicProperties(
+  p: Product,
+  template: Row,
+  catId: number,
+  request: (url: string, body: unknown, method?: 'get' | 'post') => Promise<unknown>,
+): Promise<Row[]> {
+  const { topLevel, all } = collectTemplateProperties(template);
+  const fallbackModule = topLevel[0]?.module || 0;
+  const propMap = new Map<number, Row & { module: number }>(all.map((x) => [id(x.id), x]));
+  const wanted = wantedPropertyPairs(p);
+  const expandedSubs = new Set<string>();
+  const resolvedVids = new Map<number, Set<number>>();
+  let ruleLoaded = false;
+
+  // Iteratively load child properties (e.g. 使用对象=专用 -> 适用汽车品牌=现代 -> 适用车型)
+  for (let round = 0; round < 5; round++) {
+    const props = [...propMap.values()];
+    const missing = wanted.filter(([name]) => {
+      let m = props.filter((x) => x.name_alias === name);
+      if (!m.length) m = props.filter((x) => x.name === name);
+      return m.length === 0;
+    });
+    if (!missing.length) break;
+
+    let added = false;
+    for (const [name, value] of wanted) {
+      let m = props.filter((x) => x.name_alias === name);
+      if (!m.length) m = props.filter((x) => x.name === name);
+      if (m.length !== 1) continue;
+      const x = m[0];
+      const templatePid = id(x.id);
+      if (x.control_type === 0) continue;
+      const parentPid = Number(x.parent_template_pid || x.parent_pid || 0);
+      const parentVids =
+        parentPid > 0 ? resolvedVids.get(parentPid) || new Set<number>() : new Set<number>();
+      let vids: Set<number>;
+      try {
+        vids = resolveSingleProperty(name, value, x, parentVids).vids;
+      } catch {
+        continue;
+      }
+      resolvedVids.set(templatePid, vids);
+      if (x.has_sub !== true) continue;
+      for (const vid of vids) {
+        const key = `${templatePid}:${vid}`;
+        if (expandedSubs.has(key)) continue;
+        expandedSubs.add(key);
+        try {
+          const subRes = await request(SUB_PROPERTY, {
+            template_pid: templatePid,
+            vid,
+            cat_id: catId,
+          });
+          for (const child of extractDynamicProperties(subRes, x.module)) {
+            const cid = id(child.id);
+            if (!propMap.has(cid)) {
+              propMap.set(cid, child);
+              added = true;
+            }
+          }
+        } catch {
+          // ignore sub-property probe failure; final apiProperties will report cleanly
+        }
+      }
+    }
+
+    if (!added && !ruleLoaded) {
+      ruleLoaded = true;
+      try {
+        const partialRows: Row[] = [];
+        for (const [name, value] of wanted) {
+          let m = [...propMap.values()].filter((x) => x.name_alias === name);
+          if (!m.length) m = [...propMap.values()].filter((x) => x.name === name);
+          if (m.length !== 1) continue;
+          const x = m[0];
+          const parentPid = Number(x.parent_template_pid || x.parent_pid || 0);
+          const parentVids =
+            parentPid > 0 ? resolvedVids.get(parentPid) || new Set<number>() : new Set<number>();
+          try {
+            partialRows.push(...resolveSingleProperty(name, value, x, parentVids).rows);
+          } catch {}
+        }
+        const ruleRes = await request(PROPERTY_RULE, {
+          cat_id: catId,
+          template_id: Number(template.id || 0),
+          goods_properties: partialRows,
+        });
+        for (const child of extractDynamicProperties(ruleRes, fallbackModule)) {
+          const cid = id(child.id);
+          if (!propMap.has(cid)) {
+            propMap.set(cid, child);
+            added = true;
+          }
+        }
+      } catch {
+        // ignore rule probe failure
+      }
+    }
+    if (!added) break;
+  }
+
+  const enrichedTemplate: Row = {
+    ...template,
+    modules: [
+      ...(Array.isArray(template.modules) ? (template.modules as Row[]) : []),
+      {
+        id: fallbackModule || 1,
+        propertys: [...propMap.values()].filter(
+          (x) => !all.some((orig) => id(orig.id) === id(x.id)),
+        ),
+      },
+    ],
+  };
+  return apiProperties(p, enrichedTemplate);
+}
+
 export function apiProperties(p: Product, template: Row): Row[] {
   const wanted = [
     ['品牌', p.brand],
@@ -1153,7 +1413,7 @@ export class PddApiDraft {
             `该类目的规格与类目属性关联，当前版本暂不能自动保存。已保留原商品编号 ${t.goodsId}，规格尚未填写。请保留商品资料，待适配此类目后继续原任务。`,
             'inspect_form',
           );
-        const properties = apiProperties(p, template);
+        const properties = await resolveDynamicProperties(p, template, category.id, request);
         return { template, properties };
       },
       'basic',
