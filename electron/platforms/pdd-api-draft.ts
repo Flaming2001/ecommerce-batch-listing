@@ -675,6 +675,52 @@ function extractPropertyOptions(x: Row, parentVids: Set<number>): Row[] {
   return list;
 }
 
+function collectTemplateProperties(template: Row): {
+  topLevel: (Row & { module: number })[];
+  all: (Row & { module: number })[];
+} {
+  const topLevel: (Row & { module: number })[] = [];
+  const byId = new Map<number, Row & { module: number }>();
+  const addProp = (x: Row, moduleId: number) => {
+    const pid = Number(x.id);
+    if (!Number.isSafeInteger(pid) || pid <= 0) return;
+    if (!byId.has(pid)) byId.set(pid, { ...x, module: moduleId });
+  };
+  const walk = (node: unknown, moduleId: number, depth = 0) => {
+    if (!node || typeof node !== 'object' || depth > 8) return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, moduleId, depth + 1);
+      return;
+    }
+    const obj = node as Row;
+    const nextModule =
+      typeof obj.id === 'number' && Array.isArray(obj.propertys) ? id(obj.id) : moduleId;
+    if (
+      typeof obj.id === 'number' &&
+      typeof obj.ref_pid === 'number' &&
+      (typeof obj.name_alias === 'string' || typeof obj.name === 'string')
+    ) {
+      addProp(obj, nextModule);
+    }
+    for (const [k, v] of Object.entries(obj)) {
+      if (k === 'goods_properties' || k === 'spec_module') continue;
+      if (v && typeof v === 'object') walk(v, nextModule, depth + 1);
+    }
+  };
+  for (const m of rows(template.modules, '属性模块')) {
+    const moduleId = id(m.id);
+    for (const x of rows(m.propertys, '属性')) {
+      const entry = { ...x, module: moduleId };
+      topLevel.push(entry);
+      addProp(x, moduleId);
+    }
+    walk(m, moduleId, 0);
+  }
+  const fallbackModule = topLevel[0]?.module || 0;
+  walk(template, fallbackModule, 0);
+  return { topLevel, all: [...byId.values()] };
+}
+
 export function apiProperties(p: Product, template: Row): Row[] {
   const wanted = [
     ['品牌', p.brand],
@@ -683,19 +729,23 @@ export function apiProperties(p: Product, template: Row): Row[] {
     ['是否可折叠', p.foldable],
     ...(p.attributes || []).map((a) => [a.name, a.value]),
   ].filter(([, v]) => v);
-  const props: (Row & { module: number })[] = rows(template.modules, '属性模块').flatMap((m) =>
-    rows(m.propertys, '属性').map((x) => ({ ...x, module: id(m.id) })),
-  );
+  const { topLevel, all: props } = collectTemplateProperties(template);
   // Resolve parent attributes before child attributes (e.g. 适用汽车品牌 -> 适用车型)
   const resolvedEntries = wanted.map(([name, value]) => {
     let matches = props.filter((x) => x.name_alias === name);
     if (!matches.length) matches = props.filter((x) => x.name === name);
-    if (matches.length !== 1)
+    if (matches.length !== 1) {
+      const available = props
+        .map((x) => String(x.name_alias || x.name || ''))
+        .filter(Boolean)
+        .slice(0, 15)
+        .join('、');
       throw new ExecutionError(
         'invalid_product',
-        `当前API流程暂不能映射此类目属性：${name}（模板匹配 ${matches.length} 项）`,
+        `当前API流程暂不能映射此类目属性：${name}（模板匹配 ${matches.length} 项；模板属性：${available}）`,
         'edit_product',
       );
+    }
     const x = matches[0];
     const parentPid = Number(x.parent_template_pid || x.parent_pid || 0);
     return { name: String(name), value: String(value), x, parentPid };
@@ -798,7 +848,7 @@ export function apiProperties(p: Product, template: Row): Row[] {
     }
     selectedVidsByTemplatePid.set(templatePid, chosenVids);
   }
-  for (const x of props)
+  for (const x of topLevel)
     if (x.required === true && !result.some((v) => v.template_pid === x.id))
       throw new ExecutionError(
         'invalid_product',
@@ -1491,9 +1541,7 @@ export class PddApiDraft {
         );
         const rich = record(await request(DECORATION + 'query/V2', ids), '保存详情');
         const expected = apiProperties(p, template);
-        const props = rows(template.modules, '保存属性').flatMap((m) =>
-          rows(m.propertys, '保存属性'),
-        );
+        const { all: props } = collectTemplateProperties(template);
         const attrs = expected.every((x) =>
           props.some(
             (a) =>
