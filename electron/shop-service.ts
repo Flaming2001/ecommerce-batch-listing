@@ -1,4 +1,6 @@
 import { Store } from './store';
+import { normalizeBitBrowserApiUrl } from './bitbrowser-client';
+import { normalizeShopListingRule } from '../src/shop-listing-rule';
 import { resolveShopName } from '../src/domain';
 import {
   accountKey,
@@ -14,7 +16,7 @@ import {
   platformMeta,
   requireEnabledPlatform,
 } from '../src/platforms';
-import type { Shop, ShopInput } from '../src/types';
+import type { Shop, ShopBrowserProfile, ShopInput } from '../src/types';
 const uuid = /^[a-f0-9-]{36}$/i;
 export class ShopService {
   constructor(
@@ -111,6 +113,58 @@ export class ShopService {
     // 否则新账号第一次核对就会被「绑定不一致」拦住，也可能把旧店身份带进新平台。
     const samePlatform = !!existing && normalizePlatform(existing.platform) === platform;
     const sameAccount = samePlatform && !!existing && accountKey(existing.account) === key;
+
+    let browserProfile: ShopBrowserProfile | undefined;
+    if (raw.browserProfile === null) {
+      browserProfile = undefined;
+    } else if (raw.browserProfile !== undefined) {
+      if (raw.browserProfile.provider !== 'bitbrowser') {
+        throw new Error('不支持的隔离浏览器类型');
+      }
+      const profileId = String(raw.browserProfile.profileId || '').trim();
+      if (!profileId || profileId.length > 128) {
+        throw new Error('请选择有效的比特浏览器窗口');
+      }
+      const apiUrl = raw.browserProfile.apiUrl
+        ? normalizeBitBrowserApiUrl(raw.browserProfile.apiUrl)
+        : undefined;
+      const profileClash = others.find(
+        (s) =>
+          normalizePlatform(s.platform) === platform &&
+          s.browserProfile?.provider === 'bitbrowser' &&
+          s.browserProfile.profileId === profileId,
+      );
+      if (profileClash) {
+        throw new Error(
+          `该比特浏览器窗口已绑定到店铺「${profileClash.name}」，请勿在同一平台重复绑定`,
+        );
+      }
+      browserProfile = {
+        provider: 'bitbrowser',
+        profileId,
+        ...(typeof raw.browserProfile.profileSeq === 'number' &&
+        Number.isFinite(raw.browserProfile.profileSeq)
+          ? { profileSeq: raw.browserProfile.profileSeq }
+          : {}),
+        ...(typeof raw.browserProfile.profileName === 'string' &&
+        raw.browserProfile.profileName.trim()
+          ? { profileName: raw.browserProfile.profileName.trim().slice(0, 80) }
+          : {}),
+        ...(apiUrl ? { apiUrl } : {}),
+      };
+    } else if (samePlatform) {
+      browserProfile = existing?.browserProfile;
+    }
+
+    const listingRule =
+      raw.listingRule === null
+        ? undefined
+        : raw.listingRule !== undefined
+          ? normalizeShopListingRule(raw.listingRule)
+          : samePlatform
+            ? existing?.listingRule
+            : undefined;
+
     const shop: Shop = {
       id: existing?.id || crypto.randomUUID(),
       name,
@@ -127,6 +181,8 @@ export class ShopService {
       douyinShopId:
         String(raw.douyinShopId || '').trim() || (sameAccount ? existing?.douyinShopId : undefined),
       douyinBoundAt: sameAccount ? existing?.douyinBoundAt : undefined,
+      browserProfile,
+      listingRule,
     };
     this.store.saveShop(shop, secret);
     return shop;

@@ -11,9 +11,10 @@ import {
   type PlatformAdapter,
 } from './execution';
 import { isTaobaoProduct, problems, requiresFreightTemplate } from '../src/domain';
+import { applyShopListingRule, normalizeShopListingRule } from '../src/shop-listing-rule';
 import { normalizePlatform, platformMeta, requireEnabledPlatform } from '../src/platforms';
 import type { PlatformId } from '../src/platforms';
-import type { Product, Shop, Task, StepTiming, TaskStep } from '../src/types';
+import type { Product, Shop, ShopListingRule, Task, StepTiming, TaskStep } from '../src/types';
 
 /** 与 src/task-progress.ts 的 executionSteps 一一对应；进度条按这个名字匹配阶段。 */
 const KNOWN_STEPS: readonly TaskStep[] = [
@@ -44,7 +45,7 @@ export function resolveTimingStep(name: unknown, step?: TaskStep | null): TaskSt
 
 export function prepareTasks(
   store: Store,
-  input: { shopId: string; productIds: string[] },
+  input: { shopId: string; productIds: string[]; listingRule?: ShopListingRule | null },
 ): string[] {
   const shop = store.all<Shop>('shops').find((s) => s.id === input?.shopId);
   if (!shop) throw new Error('店铺不存在，请先保存店铺资料');
@@ -117,47 +118,121 @@ export function prepareTasks(
       : platform === 'douyin'
         ? ('douyin_api' as const)
         : undefined;
-  const tasks: Task[] = selected.map((p) => ({
-    id: crypto.randomUUID(),
-    shopId: shop.id,
-    shopName: shop.name,
-    platform,
-    shopSnapshot: {
-      name: shop.name,
-      account: shop.account,
-      updatedAt: shop.updatedAt,
+  const effectiveRule =
+    input.listingRule !== undefined
+      ? normalizeShopListingRule(input.listingRule)
+      : normalizeShopListingRule(shop.listingRule);
+  const shopWithRule = { ...shop, listingRule: effectiveRule };
+  const tasks: Task[] = selected.map((p) => {
+    const { product: snapshot, summary } = applyShopListingRule(
+      withDefaults(p!),
+      shopWithRule,
       platform,
-      ...(shop.douyinShopId ? { douyinShopId: shop.douyinShopId } : {}),
-    },
-    revision: 0,
-    code: p!.code,
-    title: p!.title,
-    status: 'prepared',
-    time: new Date().toISOString(),
-    productSnapshot: structuredClone(withDefaults(p!)),
-    ...(executionMode ? { executionMode } : {}),
-    backendChecks: initialChecks(),
-  }));
+    );
+    const createdAt = new Date().toISOString();
+    return {
+      id: crypto.randomUUID(),
+      shopId: shop.id,
+      shopName: shop.name,
+      platform,
+      shopSnapshot: {
+        name: shop.name,
+        account: shop.account,
+        updatedAt: shop.updatedAt,
+        platform,
+        ...(shop.douyinShopId ? { douyinShopId: shop.douyinShopId } : {}),
+      },
+      revision: 0,
+      code: snapshot.code,
+      title: snapshot.title,
+      status: 'prepared',
+      time: createdAt,
+      productSnapshot: snapshot,
+      ...(effectiveRule ? { listingRule: effectiveRule } : {}),
+      ...(summary
+        ? {
+            logs: [{ time: createdAt, message: `已套用多店差异化规则：${summary}` }],
+          }
+        : {}),
+      ...(executionMode ? { executionMode } : {}),
+      backendChecks: initialChecks(),
+    };
+  });
   store.saveTasks(tasks);
   return tasks.map((t) => t.id);
 }
 
+export const DEFAULT_MAX_CONCURRENT_SHOPS = 3;
+export const MAX_CONCURRENT_SHOPS_LIMIT = 10;
+
+export function clampMaxConcurrentShops(value: unknown): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return DEFAULT_MAX_CONCURRENT_SHOPS;
+  return Math.max(1, Math.min(MAX_CONCURRENT_SHOPS_LIMIT, Math.round(num)));
+}
+
+/**
+ * 浏览器通道隔离键：
+ * - 绑定比特浏览器的店铺按窗口 ID 独立成通道，不同窗口可并行；
+ * - 未绑定隔离浏览器的店铺共用系统扩展单通道（extension），严格串行。
+ */
+export function channelKeyForShop(shop?: Pick<Shop, 'browserProfile'>): string {
+  const profile = shop?.browserProfile;
+  if (profile?.provider === 'bitbrowser' && profile.profileId) {
+    return `bitbrowser:${profile.profileId}`;
+  }
+  return 'extension';
+}
+
+type LaneState = {
+  laneKey: string;
+  shopId: string;
+  stopping: boolean;
+  taskIds: Set<string>;
+};
+
+type QueuedLane = {
+  laneKey: string;
+  shopId: string;
+  tasks: Task[];
+  restart: boolean;
+};
+
 export class TaskRunner {
-  private active = false;
-  private stopping = false;
+  private lanes = new Map<string, LaneState>();
+  private waitingQueue: QueuedLane[] = [];
   get isActive() {
-    return this.active;
+    return this.lanes.size > 0 || this.waitingQueue.length > 0;
   }
   get isStopping() {
-    return this.stopping;
+    return this.lanes.size > 0 && [...this.lanes.values()].every((l) => l.stopping);
+  }
+  get activeShopIds(): string[] {
+    return [
+      ...new Set([
+        ...[...this.lanes.values()].map((l) => l.shopId),
+        ...this.waitingQueue.map((q) => q.shopId),
+      ]),
+    ];
+  }
+  /** 判断某家店铺（或其所占浏览器通道）当前是否正在执行或排队中。 */
+  isShopBusy(shopId: string, shop?: Pick<Shop, 'browserProfile'>): boolean {
+    const resolved = shop ?? this.store.all<Shop>('shops').find((s) => s.id === shopId);
+    const key = channelKeyForShop(resolved);
+    if (this.lanes.has(key)) return true;
+    for (const lane of this.lanes.values()) {
+      if (lane.shopId === shopId) return true;
+    }
+    return this.waitingQueue.some((q) => q.laneKey === key || q.shopId === shopId);
   }
   constructor(
     private store: Store,
     private directory: string,
-    /** 按店铺当前平台取适配器；平台选择器不进入任务调度模块。 */
+    /** 按店铺当前平台与隔离环境取适配器；平台选择器不进入任务调度模块。 */
     private adapterFor: (shop: Shop) => PlatformAdapter,
     private onFatal: (error: unknown) => void = () => {},
     private onStopped: (id: string, remaining: string[]) => Promise<void> = async () => {},
+    private maxConcurrency: () => number = () => DEFAULT_MAX_CONCURRENT_SHOPS,
   ) {}
   private task(id: string) {
     const t = this.store.all<Task>('tasks').find((t) => t.id === id);
@@ -197,24 +272,24 @@ export class TaskRunner {
       }
   }
   start(ids: string[], restart = false) {
-    if (this.active) throw new Error('默认浏览器正在执行，请等待当前任务结束');
     if (!Array.isArray(ids) || !ids.length || ids.length > 200 || new Set(ids).size !== ids.length)
       throw new Error('任务选择不正确');
     const tasks = ids.map((id) => this.task(id));
     const savedShops = this.store.all<Shop>('shops');
+    const shopById = new Map(savedShops.map((s) => [s.id, s]));
+    const groups = new Map<string, Task[]>();
     for (const t of tasks) {
-      const platform = normalizePlatform(
-        t.platform ??
-          t.shopSnapshot?.platform ??
-          savedShops.find((s) => s.id === t.shopId)?.platform,
-      );
+      const shop = shopById.get(t.shopId);
+      const platform = normalizePlatform(t.platform ?? t.shopSnapshot?.platform ?? shop?.platform);
       const meta = requireEnabledPlatform(platform);
       if (!meta.draftPublishing) throw new Error(meta.draftPendingMessage);
       if (platform === 'douyin') {
-        const shop = savedShops.find((s) => s.id === t.shopId);
         if (!shop?.douyinShopId)
           throw new Error('店铺还没有绑定抖店店铺编号，请先完成登录核对并读取店铺编号');
       }
+      const list = groups.get(t.shopId) || [];
+      list.push(t);
+      groups.set(t.shopId, list);
     }
     if (tasks.some((t) => t.status === 'succeeded' || t.status === 'running'))
       throw new Error('所选任务已完成或正在执行');
@@ -225,38 +300,92 @@ export class TaskRunner {
         tasks[0].error?.recovery !== 'restart_form')
     )
       throw new Error('此任务不能重新创建商品，请核对原草稿');
-    this.active = true;
-    this.stopping = false;
-    // Release the script queue before diagnostics read the page. A callback may start a
-    // new bounded recovery run; do not clear that new run's active flag afterwards.
-    void this.batch(tasks, restart)
-      .then(
-        async (id) => {
-          this.active = false;
-          if (id && !this.stopping)
-            await this.onStopped(
-              id,
-              tasks.slice(tasks.findIndex((t) => t.id === id) + 1).map((t) => t.id),
-            );
-        },
-        (error) => {
-          this.active = false;
-          this.stopping = true;
-          this.onFatal(error);
-        },
-      )
-      .catch((error) => this.onFatal(error));
+
+    // 先做全量冲突检查，确保不会出现部分店铺入队、部分报错的半状态。
+    const incomingKeys = new Set<string>();
+    const entries: QueuedLane[] = [];
+    for (const [shopId, shopTasks] of groups) {
+      const shop = shopById.get(shopId);
+      const laneKey = channelKeyForShop(shop);
+      if (this.isShopBusy(shopId, shop) || incomingKeys.has(laneKey)) {
+        if (laneKey === 'extension') {
+          throw new Error('默认浏览器正在执行，请等待当前任务结束');
+        }
+        throw new Error(
+          `店铺「${shop?.name || shopTasks[0]?.shopName || shopId}」正在执行，请等待该店铺当前批次结束`,
+        );
+      }
+      incomingKeys.add(laneKey);
+      entries.push({ laneKey, shopId, tasks: shopTasks, restart });
+    }
+
+    for (const entry of entries) {
+      this.waitingQueue.push(entry);
+    }
+    this.pump();
   }
-  stop() {
-    this.stopping = true;
+  private pump() {
+    const limit = clampMaxConcurrentShops(this.maxConcurrency());
+    let launchedInTick = 0;
+    while (this.lanes.size < limit && this.waitingQueue.length > 0) {
+      const nextIndex = this.waitingQueue.findIndex((q) => !this.lanes.has(q.laneKey));
+      if (nextIndex < 0) break;
+      const [entry] = this.waitingQueue.splice(nextIndex, 1);
+      const lane: LaneState = {
+        laneKey: entry.laneKey,
+        shopId: entry.shopId,
+        stopping: false,
+        taskIds: new Set(entry.tasks.map((t) => t.id)),
+      };
+      this.lanes.set(lane.laneKey, lane);
+      const staggerMs =
+        launchedInTick > 0 && lane.laneKey.startsWith('bitbrowser:') ? launchedInTick * 250 : 0;
+      launchedInTick += 1;
+      void this.runLane(lane, entry.tasks, entry.restart, staggerMs);
+    }
+  }
+  private async runLane(lane: LaneState, tasks: Task[], restart: boolean, staggerMs: number) {
+    try {
+      if (staggerMs > 0 && !lane.stopping) {
+        await new Promise<void>((resolve) => setTimeout(resolve, staggerMs));
+      }
+      const stoppedId = await this.batch(tasks, restart, lane);
+      this.lanes.delete(lane.laneKey);
+      this.pump();
+      if (stoppedId && !lane.stopping) {
+        await this.onStopped(
+          stoppedId,
+          tasks.slice(tasks.findIndex((t) => t.id === stoppedId) + 1).map((t) => t.id),
+        );
+      }
+    } catch (error) {
+      this.lanes.delete(lane.laneKey);
+      lane.stopping = true;
+      this.pump();
+      this.onFatal(error);
+    }
+  }
+  stop(shopId?: string) {
+    if (shopId) {
+      this.waitingQueue = this.waitingQueue.filter((q) => q.shopId !== shopId);
+      for (const lane of this.lanes.values()) {
+        if (lane.shopId === shopId) lane.stopping = true;
+      }
+      return;
+    }
+    this.waitingQueue = [];
+    for (const lane of this.lanes.values()) {
+      lane.stopping = true;
+    }
   }
   clearRecords(ids: string[], cleared: boolean) {
-    if (this.active) throw new Error('请等待当前执行结束，或暂停后再清理记录');
+    if (this.isActive) throw new Error('请等待当前执行结束，或暂停后再清理记录');
     this.store.setTasksCleared(ids, cleared);
   }
   confirmShop(id: string) {
     const t = this.task(id);
-    if (this.active || t.status === 'succeeded') throw new Error('当前不能更新任务店铺');
+    if (this.isShopBusy(t.shopId) || t.status === 'succeeded')
+      throw new Error('当前不能更新任务店铺');
     const shop = this.store.all<Shop>('shops').find((s) => s.id === t.shopId);
     if (!shop) throw new Error('店铺已不存在');
     if (t.saveAttemptedAt)
@@ -289,7 +418,7 @@ export class TaskRunner {
   }
   updateProduct(id: string) {
     const t = this.task(id);
-    if (this.active || t.status === 'succeeded' || t.saveAttemptedAt)
+    if (this.isShopBusy(t.shopId) || t.status === 'succeeded' || t.saveAttemptedAt)
       throw new Error('已保存或正在执行的任务不能更换商品快照');
     const product = this.store
       .all<Task['productSnapshot']>('products')
@@ -298,12 +427,17 @@ export class TaskRunner {
     const issues = problems(product, t.platform);
     if (issues.length) throw new Error(issues.join('；'));
     assertNoActiveTask(this.store.all<Task>('tasks'), t.shopId, [product.code], t.id);
+    const shop = this.store.all<Shop>('shops').find((s) => s.id === t.shopId);
+    const effectiveRule = t.listingRule ?? shop?.listingRule;
+    const { product: snapshot, summary } = shop
+      ? applyShopListingRule(product, { ...shop, listingRule: effectiveRule }, t.platform)
+      : { product: structuredClone(product), summary: '' };
     this.patch(
       t,
       {
-        productSnapshot: structuredClone(product),
-        code: product.code,
-        title: product.title,
+        productSnapshot: snapshot,
+        code: snapshot.code,
+        title: snapshot.title,
         backendChecks: initialChecks(),
         error: t.goodsId
           ? {
@@ -313,7 +447,9 @@ export class TaskRunner {
             }
           : undefined,
       },
-      '运营已将已保存的最新版商品资料用于此任务',
+      summary
+        ? `运营已将最新版商品资料用于此任务（已套用规则：${summary}）`
+        : '运营已将已保存的最新版商品资料用于此任务',
     );
   }
   private async timed<T>(
@@ -551,11 +687,12 @@ export class TaskRunner {
     }
     return shop;
   }
-  private async batch(tasks: Task[], restart: boolean) {
+  private async batch(tasks: Task[], restart: boolean, lane?: LaneState) {
     let connected = false;
     let stoppedId: string | undefined;
+    const isStopped = () => (lane ? lane.stopping : this.isStopping);
     for (const t of tasks) {
-      if (this.stopping) break;
+      if (isStopped()) break;
       const start = performance.now();
       this.patch(
         t,
@@ -586,7 +723,7 @@ export class TaskRunner {
           if (timedOut)
             throw new ExecutionError('paused', '执行已超时中止，旧操作结果已丢弃', 'inspect_form');
           if (finished) throw new ExecutionError('paused', '本次执行已结束', 'inspect_form');
-          if (this.stopping)
+          if (isStopped())
             throw new ExecutionError('paused', '执行已暂停，可继续原任务', 'inspect_form');
         },
       };

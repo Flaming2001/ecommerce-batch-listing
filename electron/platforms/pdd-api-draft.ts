@@ -724,7 +724,10 @@ function collectTemplateProperties(template: Row): {
 const SUB_PROPERTY = '/draco-ms/mms/template/property/sub-property/v4';
 const PROPERTY_RULE = '/draco-ms/mms/template/property/rule';
 
-function extractDynamicProperties(payload: unknown, fallbackModule: number): (Row & { module: number })[] {
+function extractDynamicProperties(
+  payload: unknown,
+  fallbackModule: number,
+): (Row & { module: number })[] {
   const found: (Row & { module: number })[] = [];
   const seen = new Set<number>();
   const walk = (node: unknown, moduleId: number, depth = 0) => {

@@ -97,7 +97,7 @@ export async function runDraftLifecycleCheck(input: {
       return file;
     });
 
-    await bridge.connect();
+    await bridge.connect(shop.browserProfile);
     // 页面内 fetch 需要站在抖店域上，否则类目/接口请求拿不到登录态。
     await bridge.navigate('https://fxg.jinritemai.com/ffa/g/create', { newTab: true });
     await new Promise((resolve) => setTimeout(resolve, 3200));

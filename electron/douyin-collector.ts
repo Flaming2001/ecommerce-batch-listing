@@ -681,7 +681,7 @@ export class DouyinCollector {
         'connect',
         25_000,
         '浏览器连接服务 25 秒没有响应。请先确认：①「设置 → 浏览器」里服务状态是「已连接」；②那个浏览器是平时登录抖店的那个（扩展装在哪个浏览器，就只认哪个）；③杀毒软件没有拦住 127.0.0.1:10086。修好后点「重新读取」。',
-        () => this.bridge.connect(),
+        () => this.bridge.connect(shop.browserProfile),
       );
       this.guard();
       this.update({ message: '已连上浏览器，正在核对店铺' });
@@ -1000,7 +1000,7 @@ export class DouyinCollector {
     this.shop = { ...shop };
     this.lastShop = { ...shop };
     try {
-      await this.bridge.connect();
+      await this.bridge.connect(shop.browserProfile);
       this.guard();
       await this.ensureShop();
       this.guard();
@@ -1045,7 +1045,7 @@ export class DouyinCollector {
     let firstError = '';
     let temporary = '';
     try {
-      await this.bridge.connect();
+      await this.bridge.connect(this.shop?.browserProfile);
       this.guard();
       await this.ensureShop();
       this.guard();

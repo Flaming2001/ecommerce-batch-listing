@@ -143,6 +143,52 @@ export type ShopLoginObservation = {
     | 'shop_mismatch';
   checkedAt: string;
 };
+export type ShopBrowserProfile = {
+  provider: 'bitbrowser';
+  /** 比特浏览器窗口唯一 ID（32 位字符串）。 */
+  profileId: string;
+  /** 比特浏览器窗口序号（用于界面展示，如 #3）。 */
+  profileSeq?: number;
+  /** 比特浏览器窗口名称快照（用于界面展示）。 */
+  profileName?: string;
+  /** 可选自定义本机 API 地址，默认 http://127.0.0.1:54345。 */
+  apiUrl?: string;
+};
+export type BitBrowserProfileInfo = {
+  id: string;
+  seq: number;
+  name: string;
+  coreProduct: string;
+  coreVersion: string;
+  cdpSupported: boolean;
+  status: number;
+  remark: string;
+};
+export type BitBrowserListResult = {
+  available: boolean;
+  message: string;
+  apiUrl: string;
+  profiles: BitBrowserProfileInfo[];
+};
+export type ShopListingPriceMode = 'none' | 'percent' | 'fixed';
+export type ShopListingPriceEnding = 'none' | 'int' | '.9' | '.8' | '.99';
+export type ShopMainImageOrder = 'keep' | 'rotate' | 'shuffle_rest' | 'shuffle_all';
+export type ShopListingRule = {
+  /** 价格调整方式：不变 / 按比例(%) / 固定加减(元)。 */
+  priceMode?: ShopListingPriceMode;
+  /** 调价值：percent 时为百分比（如 10 表示 +10%）；fixed 时为元（如 15 或 -5）。 */
+  priceValue?: number;
+  /** 尾数规则：不变 / 整元 / .9 / .8 / .99。 */
+  priceEnding?: ShopListingPriceEnding;
+  /** 主图防同质化重排策略。 */
+  mainImageOrder?: ShopMainImageOrder;
+  /** SKU 商家编码前缀（如 D2-），自动拼到编码前防重复。 */
+  skuCodePrefix?: string;
+  /** 商品标题前缀（自动按平台 60 字符权重安全截断）。 */
+  titlePrefix?: string;
+  /** 商品标题后缀。 */
+  titleSuffix?: string;
+};
 export type Shop = {
   id: string;
   name: string;
@@ -180,6 +226,10 @@ export type Shop = {
   douyinShopId?: string;
   /** 抖店店铺编号的绑定时间。 */
   douyinBoundAt?: string;
+  /** 可选隔离浏览器环境绑定（如比特浏览器 CDP 免扩展直连）。 */
+  browserProfile?: ShopBrowserProfile;
+  /** 可选多店差异化调价与防同质化铺货规则（仅作用于草稿快照，不改原商品库）。 */
+  listingRule?: ShopListingRule;
 };
 export type ShopGoods = {
   /** 这一条要走「导出成 Excel 文件」还是「存进商品库」。 */
@@ -358,6 +408,8 @@ export type Task = {
   uploadManifest?: { goodsId: string; main: string[]; detail: string[] };
   uploadSubmission?: { goodsId: string; main?: string[]; detail?: string[] };
   previousGoodsIds?: string[];
+  /** 本次多店上新时应用的差异化铺货规则快照（用于后续更新任务资料时复用）。 */
+  listingRule?: ShopListingRule;
   agentDiagnosis?: AgentDiagnosis;
   automaticDiagnosisAttempt?: number;
   autoRecoveryCount?: number;
@@ -418,6 +470,10 @@ export type ShopInput = {
   password: string;
   platform?: PlatformId;
   loginMode?: ShopLoginMode;
+  /** 传 null 表示清除隔离浏览器绑定，切回系统浏览器扩展模式。 */
+  browserProfile?: ShopBrowserProfile | null;
+  /** 传 null 表示清除店铺差异化铺货规则。 */
+  listingRule?: ShopListingRule | null;
 };
 export type BrowserConnectionStatus = {
   state:
@@ -496,6 +552,14 @@ export interface DesktopApi {
   openUpdateInstaller(): Promise<void>;
   onUpdateChanged(listener: (state: UpdateState) => void): () => void;
   browserConnection(): Promise<BrowserConnectionStatus>;
+  /** 查询本机比特浏览器在线状态与窗口列表（脱敏，不含代理密码）。 */
+  bitbrowserList(apiUrl?: string): Promise<BitBrowserListResult>;
+  /** 查询多店并发上新上限与当前活跃店铺。 */
+  concurrencyGet(): Promise<{ maxConcurrentShops: number; activeShopIds: string[] }>;
+  /** 设置多店并发上新上限（1~10 家，仅对独立比特窗口生效）。 */
+  concurrencySet(
+    maxConcurrentShops: number,
+  ): Promise<{ maxConcurrentShops: number; activeShopIds: string[] }>;
   /** 重启本机守护进程并重新检测（更新 App 后「连接失效」用这个一键修）。 */
   repairBrowserConnection(): Promise<BrowserConnectionStatus>;
   exportBrowserExtension(): Promise<{ folder: string; zip: string }>;
@@ -572,6 +636,7 @@ export interface DesktopApi {
   prepareTasks(input: {
     shopId: string;
     productIds: string[];
+    listingRule?: ShopListingRule | null;
   }): Promise<{ workspace: Workspace; taskIds: string[] }>;
   runTasks(ids: string[]): Promise<Workspace>;
   resumeTask(id: string): Promise<Workspace>;
@@ -579,7 +644,7 @@ export interface DesktopApi {
   confirmTaskShop(id: string): Promise<Workspace>;
   updateTaskProduct(id: string): Promise<Workspace>;
   onTaskChanged(listener: (task: TaskUpdate) => void): () => void;
-  stopTasks(): Promise<Workspace>;
+  stopTasks(shopId?: string): Promise<Workspace>;
   clearTaskRecords(ids: string[]): Promise<Workspace>;
   restoreTaskRecords(ids: string[]): Promise<Workspace>;
   openEvidence(id: string): Promise<void>;
@@ -599,8 +664,135 @@ export interface DesktopApi {
   mcpUpdate(input: Partial<McpConfig> & { rotateToken?: boolean }): Promise<McpStatus>;
   mcpCopyConfig(): Promise<string>;
   mcpCopyPrompt(): Promise<string>;
+  aiImageConfigGet(): Promise<ImageProviderSettings>;
+  aiImageConfigSave(input: ImageProviderPresetInput): Promise<ImageProviderSettings>;
+  aiImageConfigDelete(id: string): Promise<ImageProviderSettings>;
+  aiImageConfigSetActive(id: string): Promise<ImageProviderSettings>;
+  aiImageConfigTest(
+    input: ImageProviderPresetInput,
+  ): Promise<{ ok: true; model: string; durationMs: number; message: string }>;
+  aiImagePickRefImages(): Promise<Asset[] | null>;
+  aiImageImportRefPaths(files: File[]): Promise<Asset[]>;
+  aiImagePickLocalResult(): Promise<Asset | null>;
+  aiImageGenerateTitles(input: {
+    platforms: PlatformId[];
+    productDescription: string;
+    currentTitle?: string;
+  }): Promise<{
+    titles: Partial<Record<PlatformId, { title: string; shortTitle?: string }>>;
+    usedAi: boolean;
+  }>;
+  aiImagePlanSlots(input: AiImagePlanRequest): Promise<AiImagePlanResponse>;
+  aiImageGenerateSlot(
+    input: AiImageGenerateSlotRequest,
+  ): Promise<{ asset: Asset; durationMs: number }>;
+  aiImageCommitProduct(input: AiImageCommitRequest): Promise<AiImageCommitResult>;
   onWorkspaceChanged(listener: (workspace: Workspace) => void): () => void;
 }
+export type ImageProviderProtocol = 'openai' | 'gemini' | 'volcengine' | 'dashscope';
+export type ImageProviderPreset = {
+  id: string;
+  name: string;
+  protocol: ImageProviderProtocol;
+  baseUrl: string;
+  model: string;
+  concurrency: number;
+  keySaved: boolean;
+  updatedAt: string;
+};
+export type ImageProviderPresetInput = {
+  id?: string;
+  name: string;
+  protocol: ImageProviderProtocol;
+  baseUrl: string;
+  model: string;
+  concurrency?: number;
+  apiKey?: string;
+  setActive?: boolean;
+};
+export type ImageProviderSettings = {
+  activeId: string;
+  presets: ImageProviderPreset[];
+};
+export type AiImageSlotGroup = 'main' | 'detail' | 'threeToFour' | 'whiteBg' | 'usp';
+export type AiImageStyleId = 'ecommerce' | 'minimal' | 'premium' | 'warm' | 'whitebg';
+export type AiImageResolvedTemplateId =
+  'general' | 'home' | 'electronics' | 'beauty_health' | 'apparel' | 'food';
+export type AiImageTemplateId = 'auto' | AiImageResolvedTemplateId;
+export type AiImageSlotPlan = {
+  id: string;
+  group: AiImageSlotGroup;
+  role: string;
+  aspectRatio: '1:1' | '3:4';
+  targetWidth: number;
+  targetHeight: number;
+  copyText: string;
+  prompt: string;
+  enabled: boolean;
+};
+export type AiImagePlanRequest = {
+  platforms?: PlatformId[];
+  platform?: PlatformId;
+  productDescription?: string;
+  title?: string;
+  platformTitles?: Partial<Record<PlatformId, string>>;
+  category?: string;
+  audience?: string;
+  sellingPoints?: string[];
+  style?: AiImageStyleId;
+  templateId?: AiImageTemplateId;
+  renderText?: boolean;
+  heroBadge?: string;
+  promoTag?: string;
+  mainCount?: number;
+  detailCount?: number;
+  taobaoExtras?: { threeToFour?: boolean; whiteBg?: boolean; usp?: boolean };
+  useAiPlanner?: boolean;
+};
+export type AiImagePlatformPlan = {
+  platform: PlatformId;
+  title: string;
+  shortTitle?: string;
+  slots: AiImageSlotPlan[];
+};
+export type AiImagePlanResponse = {
+  plans: AiImagePlatformPlan[];
+  slots: AiImageSlotPlan[];
+  resolvedTemplateId: AiImageResolvedTemplateId;
+  usedAi: boolean;
+};
+export type AiImageGenerateSlotRequest = {
+  providerId?: string;
+  platform: PlatformId;
+  slot: AiImageSlotPlan;
+  referenceAssetIds: string[];
+  title?: string;
+  style?: AiImageStyleId;
+  templateId?: AiImageTemplateId;
+  renderText?: boolean;
+};
+export type AiImageCommitRequest = {
+  platform: PlatformId;
+  existingProductId?: string;
+  replaceExistingImages?: boolean;
+  productInfo: {
+    code?: string;
+    title: string;
+    shortTitle?: string;
+    category?: string;
+    brand?: string;
+    spec?: string;
+    groupPrice?: string;
+    singlePrice?: string;
+    stock?: string;
+  };
+  slots: { group: AiImageSlotGroup; assetId: string }[];
+};
+export type AiImageCommitResult = {
+  workspace: Workspace;
+  product: Product;
+  issues: string[];
+};
 export type McpConfig = {
   enabled: boolean;
   port: number;

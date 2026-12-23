@@ -431,8 +431,7 @@ export function productFromPage(
     ? captured.map((c) => {
         if (!isRecord(c)) throw Error('后台规格响应结构不完整，未导出');
         const rawSpecs = Array.isArray(c.spec) ? c.spec : [];
-        if (rawSpecs.length > 2)
-          throw Error('规格类型未能唯一读取，第一版支持最多两种区分方式');
+        if (rawSpecs.length > 2) throw Error('规格类型未能唯一读取，第一版支持最多两种区分方式');
         const options = rawSpecs.map((v: any) => {
           const name = String(v?.parent_name || '').trim();
           const value = String(v?.spec_name || '').trim();
@@ -461,56 +460,57 @@ export function productFromPage(
         };
       })
     : table.rows.map((row) => {
-    const options = facts.specs.map((name: string) => {
-      const indexes = table.headers.flatMap((h, i) => (h === name ? [i] : []));
-      if (indexes.length !== 1 || !row.cells[indexes[0]].text) throw Error('规格组合未能完整读取');
-      return { name, value: row.cells[indexes[0]].text };
-    });
-    const key = JSON.stringify(options);
-    if (combinations.has(key)) throw Error('后台存在重复规格组合，未导出');
-    combinations.add(key);
-    const groupValue = number(row.cells[group].value),
-      singleValue = number(row.cells[single].value);
-    let stockValue = row.cells[stock].value;
-    let capturedCode = '';
-    if (captured) {
-      const matches = captured.filter((s) => {
-        if (!isRecord(s) || !Array.isArray(s.spec) || s.spec.length !== options.length)
-          return false;
-        const specs = s.spec;
-        return options.every(
-          (o: any) =>
-            specs.filter((v: any) => v.parent_name === o.name && v.spec_name === o.value).length ===
-            1,
-        );
+        const options = facts.specs.map((name: string) => {
+          const indexes = table.headers.flatMap((h, i) => (h === name ? [i] : []));
+          if (indexes.length !== 1 || !row.cells[indexes[0]].text)
+            throw Error('规格组合未能完整读取');
+          return { name, value: row.cells[indexes[0]].text };
+        });
+        const key = JSON.stringify(options);
+        if (combinations.has(key)) throw Error('后台存在重复规格组合，未导出');
+        combinations.add(key);
+        const groupValue = number(row.cells[group].value),
+          singleValue = number(row.cells[single].value);
+        let stockValue = row.cells[stock].value;
+        let capturedCode = '';
+        if (captured) {
+          const matches = captured.filter((s) => {
+            if (!isRecord(s) || !Array.isArray(s.spec) || s.spec.length !== options.length)
+              return false;
+            const specs = s.spec;
+            return options.every(
+              (o: any) =>
+                specs.filter((v: any) => v.parent_name === o.name && v.spec_name === o.value)
+                  .length === 1,
+            );
+          });
+          if (matches.length !== 1 || !isRecord(matches[0]))
+            throw Error('库存响应与页面规格未能唯一对应');
+          const c = matches[0];
+          if (
+            c.multi_price !== Math.round(Number(groupValue) * 100) ||
+            c.price !== Math.round(Number(singleValue) * 100) ||
+            !Number.isSafeInteger(c.quantity) ||
+            Number(c.quantity) < 0
+          )
+            throw Error('商品响应与页面价格或实际库存不一致，未导出');
+          stockValue = String(c.quantity);
+          if (
+            table.headers[stock].replace(/\s/g, '').startsWith('当前库存') &&
+            row.cells[stock].text.trim() !== stockValue
+          )
+            throw Error('页面当前库存与此商品响应不一致，未导出');
+          capturedCode = typeof c.out_sku_sn === 'string' ? c.out_sku_sn : '';
+        }
+        return {
+          options,
+          spec: options.map((o: any) => `${o.name}:${o.value}`).join(' / ') || '默认规格',
+          group: groupValue,
+          single: singleValue,
+          stock: number(stockValue, true),
+          code: (skuCode < 0 ? '' : row.cells[skuCode].value) || capturedCode,
+        };
       });
-      if (matches.length !== 1 || !isRecord(matches[0]))
-        throw Error('库存响应与页面规格未能唯一对应');
-      const c = matches[0];
-      if (
-        c.multi_price !== Math.round(Number(groupValue) * 100) ||
-        c.price !== Math.round(Number(singleValue) * 100) ||
-        !Number.isSafeInteger(c.quantity) ||
-        Number(c.quantity) < 0
-      )
-        throw Error('商品响应与页面价格或实际库存不一致，未导出');
-      stockValue = String(c.quantity);
-      if (
-        table.headers[stock].replace(/\s/g, '').startsWith('当前库存') &&
-        row.cells[stock].text.trim() !== stockValue
-      )
-        throw Error('页面当前库存与此商品响应不一致，未导出');
-      capturedCode = typeof c.out_sku_sn === 'string' ? c.out_sku_sn : '';
-    }
-    return {
-      options,
-      spec: options.map((o: any) => `${o.name}:${o.value}`).join(' / ') || '默认规格',
-      group: groupValue,
-      single: singleValue,
-      stock: number(stockValue, true),
-      code: (skuCode < 0 ? '' : row.cells[skuCode].value) || capturedCode,
-    };
-  });
   if (
     !remote ||
     !Array.isArray(remote.main) ||
@@ -614,7 +614,7 @@ export class ShopCollector {
   }
   private async login(shop: Shop) {
     this.guard();
-    await this.bridge.connect();
+    await this.bridge.connect(shop.browserProfile);
     this.guard();
     await new PddLogin(
       this.bridge,

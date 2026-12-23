@@ -1,5 +1,6 @@
 import type { SandboxCheck } from '../src/types';
 import { BrowserBridge, delay } from './browser-bridge';
+import type { ShopBrowserProfile } from '../src/types';
 
 /**
  * 真店只读校验（E-READ / E-ID）。
@@ -108,9 +109,12 @@ export function compareShopIdentity(
 }
 
 /** 只读读取一次后台事实：打开列表页（只 GET 两个接口），不点任何按钮。 */
-async function readFacts(timeoutMs: number): Promise<LiveReadFacts> {
+async function readFacts(
+  timeoutMs: number,
+  browserProfile?: ShopBrowserProfile,
+): Promise<LiveReadFacts> {
   const bridge = new BrowserBridge('https://fxg.jinritemai.com/');
-  await bridge.connect();
+  await bridge.connect(browserProfile);
   try {
     await bridge.navigate(LIST_URL, { newTab: true });
     // 页面加载 + 站点运行时挂载大约 2~3 秒；固定等待，避免依赖桥接对原始类型的包装。
@@ -124,10 +128,11 @@ async function readFacts(timeoutMs: number): Promise<LiveReadFacts> {
 
 export async function runLiveReadCheck(options: {
   douyinShopId?: string;
+  browserProfile?: ShopBrowserProfile;
   timeoutMs?: number;
 }): Promise<SandboxCheck[]> {
   try {
-    const facts = await readFacts(options.timeoutMs ?? 25000);
+    const facts = await readFacts(options.timeoutMs ?? 25000, options.browserProfile);
     const checks: SandboxCheck[] = [];
 
     if (facts.code === 0 && facts.total !== null) {
@@ -186,10 +191,11 @@ export function fabricatedShopId(observed: string | null): string {
  */
 export async function runIdentityGuardCheck(options: {
   douyinShopId?: string;
+  browserProfile?: ShopBrowserProfile;
   timeoutMs?: number;
 }): Promise<SandboxCheck[]> {
   try {
-    const facts = await readFacts(options.timeoutMs ?? 25000);
+    const facts = await readFacts(options.timeoutMs ?? 25000, options.browserProfile);
     if (!facts.shopId) {
       return [
         {

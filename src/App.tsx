@@ -16,12 +16,14 @@ import {
   Plus,
   Search,
   Settings as SettingsIcon,
+  Sparkles,
   Store,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import type {
+  BitBrowserListResult,
   BrowserConnectionStatus,
   EnvCheckReport,
   Product,
@@ -36,6 +38,8 @@ import { TaskRecords } from './TaskRecords';
 import { TaskProgress } from './TaskProgress';
 import { batchProgress, taskIsHistory } from './task-progress';
 import { AgentSettings } from './AgentSettings';
+import { AiImageProviderModal } from './AiImageProviderModal';
+import { AiImageStudio } from './AiImageStudio';
 import { ShopLogin } from './ShopLogin';
 import { BrowserSetup } from './BrowserSetup';
 import { Settings } from './Settings';
@@ -61,11 +65,20 @@ import { productList } from './product-list';
 import { mergeWorkspace, applyTaskUpdate } from './workspace-state';
 import { TemplateDownload } from './TemplateDownload';
 import { SandboxTest } from './SandboxTest';
-import { Modal, Recognition, ShopEditor, ShopManagement, ShopPicker, Status } from './components';
+import {
+  Modal,
+  Recognition,
+  ShopEditor,
+  ShopManagement,
+  ShopPicker,
+  type ShopPickerSelection,
+  Status,
+} from './components';
 
-type Page = 'products' | 'shops' | 'tasks' | 'collection' | 'settings' | 'sandbox';
+type Page = 'products' | 'ai-image' | 'shops' | 'tasks' | 'collection' | 'settings' | 'sandbox';
 const pages: Record<Page, string> = {
   products: '商品资料',
+  'ai-image': 'AI 生图',
   shops: '店铺管理',
   tasks: '执行记录',
   collection: '店铺商品采集',
@@ -98,12 +111,15 @@ export default function App() {
   const [filter, setFilter] = useState('all');
   const [selected, setSelected] = useState(new Set<string>());
   const [pending, setPending] = useState<Product[] | null>(null);
+  const [pendingAutoPickIds, setPendingAutoPickIds] = useState<string[]>([]);
   const [activeShopId, setActiveShopId] = useState('');
   const [loginShop, setLoginShop] = useState<Shop | null>(null);
   const [browserStatus, setBrowserStatus] = useState<BrowserConnectionStatus | null>(null);
+  const [bitStatus, setBitStatus] = useState<BitBrowserListResult | null>(null);
   const [browserSetup, setBrowserSetup] = useState(false);
   const [checkingBrowser, setCheckingBrowser] = useState(false);
   const [agentSettings, setAgentSettings] = useState(false);
+  const [aiImageSettingsOpen, setAiImageSettingsOpen] = useState(false);
   const [shopEditor, setShopEditor] = useState<Shop | 'new' | null>(null);
   const [newShopPlatform, setNewShopPlatform] = useState<PlatformId>(DEFAULT_PLATFORM);
   const [picking, setPicking] = useState(false);
@@ -180,18 +196,28 @@ export default function App() {
     if (!silent) setCheckingBrowser(true);
     const request = browserCheck.current || window.desktop.browserConnection();
     browserCheck.current = request;
+    const bitReq = window.desktop.bitbrowserList?.().catch((): BitBrowserListResult => ({
+      available: false,
+      message: '未检测到本机比特浏览器',
+      apiUrl: 'http://127.0.0.1:54345',
+      profiles: [],
+    }));
     try {
-      const status = await request;
+      const [status, bit] = await Promise.all([request, bitReq]);
       setBrowserStatus(status);
-      if (showMissing && status.state !== 'ready') setBrowserSetup(true);
+      if (bit) setBitStatus(bit);
+      // 默认优先使用比特浏览器通道：比特在线时不再弹出旧版扩展安装引导。
+      if (showMissing && !bit?.available && status.state !== 'ready') setBrowserSetup(true);
     } catch {
+      const bit = await bitReq;
+      if (bit) setBitStatus(bit);
       setBrowserStatus({
         state: 'service_unavailable',
         message: '连接检测未完成，请重新检测。',
         httpAddress: 'http://127.0.0.1:10086',
         wsAddress: 'ws://127.0.0.1:10086/ws',
       });
-      if (showMissing) setBrowserSetup(true);
+      if (showMissing && !bit?.available) setBrowserSetup(true);
     } finally {
       if (browserCheck.current === request) browserCheck.current = null;
       if (!silent) setCheckingBrowser(false);
@@ -225,7 +251,7 @@ export default function App() {
           update.error?.message.includes('浏览器连接已断开')) &&
         update.error?.message !== last?.error?.message
       )
-        void checkBrowser(true);
+        void checkBrowser(false);
       if (alive) setData((previous) => applyTaskUpdate(previous, update));
     });
     const unsubWorkspace = window.desktop.onWorkspaceChanged?.((ws) => {
@@ -242,7 +268,7 @@ export default function App() {
       .finally(() => {
         if (alive) setLoading(false);
       });
-    void checkBrowser(true);
+    void checkBrowser(false);
     const refreshConnection = () => {
       if (alive && document.visibilityState === 'visible') void checkBrowser(false, true);
     };
@@ -259,13 +285,32 @@ export default function App() {
   const running = data.tasks.some(
     (t) => t.status === 'running' || t.agentDiagnosis?.status === 'running',
   );
+  const runningShopIds = new Set(
+    data.tasks.filter((t) => t.status === 'running').map((t) => t.shopId),
+  );
+  const canLaunchAnotherShop =
+    !running ||
+    data.shops.some(
+      (s) => s.browserProfile?.provider === 'bitbrowser' && !runningShopIds.has(s.id),
+    );
   const progress = batchProgress(data.tasks, progressIds);
-  const openProgress = (ids: string[]) => {
-    setProgressIds(ids);
+  const openProgress = (ids: string[], mergeRunning = false) => {
+    const nextIds =
+      mergeRunning && running
+        ? [
+            ...new Set([
+              ...progressIds.filter((id) =>
+                data.tasks.some((t) => t.id === id && ['running', 'prepared'].includes(t.status)),
+              ),
+              ...ids,
+            ]),
+          ]
+        : ids;
+    setProgressIds(nextIds);
     setProgressOpen(true);
     setPage('products');
     try {
-      localStorage.setItem(progressStorage, JSON.stringify(ids));
+      localStorage.setItem(progressStorage, JSON.stringify(nextIds));
     } catch {
       /* In-memory progress remains available. */
     }
@@ -477,19 +522,31 @@ export default function App() {
       </div>
     </div>
   );
-  const startProducts = async (shopId: string) => {
+  const startProducts = async (selections: ShopPickerSelection[]) => {
     try {
-      const prepared = await window.desktop.prepareTasks({
-        shopId,
-        productIds: chosen.map((p) => p.id),
-      });
-      acceptWorkspace(prepared.workspace);
+      const productIds = chosen.map((p) => p.id);
+      const allTaskIds: string[] = [];
+      let latestWorkspace = data;
+      for (const item of selections) {
+        const prepared = await window.desktop.prepareTasks({
+          shopId: item.shopId,
+          productIds,
+          listingRule: item.listingRule,
+        });
+        latestWorkspace = prepared.workspace;
+        allTaskIds.push(...prepared.taskIds);
+      }
+      acceptWorkspace(latestWorkspace);
       setPicking(false);
       setSelected(new Set());
-      openProgress(prepared.taskIds);
+      openProgress(allTaskIds, true);
       try {
-        acceptWorkspace(await window.desktop.runTasks(prepared.taskIds));
-        setNotice('已开始在已连接浏览器填写商品并保存草稿');
+        acceptWorkspace(await window.desktop.runTasks(allTaskIds));
+        setNotice(
+          selections.length > 1
+            ? `已并发启动 ${selections.length} 家店铺填写商品并保存草稿`
+            : '已开始在已连接浏览器填写商品并保存草稿',
+        );
       } catch (e) {
         setNotice((e as Error).message);
         if ((e as Error).message.includes('浏览器连接未就绪')) await checkBrowser(true);
@@ -573,6 +630,7 @@ export default function App() {
                   title: '商品',
                   items: [
                     { id: 'products', Icon: Boxes },
+                    { id: 'ai-image', Icon: Sparkles },
                     { id: 'collection', Icon: Download },
                   ],
                 },
@@ -616,38 +674,55 @@ export default function App() {
           </nav>
         </div>
         <div className="sidebar-foot">
-          <button
-            type="button"
-            className="sidebar-local"
-            onClick={showBrowserSetup}
-            title="点击查看浏览器连接状态与教程"
-          >
-            <div className="local-status">
-              <span
-                className={`breath ${
-                  checkingBrowser
-                    ? 'wait'
-                    : browserStatus?.state === 'ready'
-                      ? 'on'
-                      : browserStatus
-                        ? 'warn'
-                        : 'off'
-                }`}
-                aria-hidden="true"
-              />
-              <span>
-                {checkingBrowser
-                  ? '检测浏览器连接…'
-                  : browserStatus?.state === 'ready'
-                    ? '浏览器已连接'
-                    : browserStatus
-                      ? '浏览器未连接'
-                      : '本机工作空间'}
-              </span>
-              <ChevronRight size={14} strokeWidth={1.75} className="local-chevron" />
-            </div>
-            <p>资料保存在这台电脑</p>
-          </button>
+          {(() => {
+            const bitReady = !!bitStatus?.available;
+            const chromeCount = (bitStatus?.profiles || []).filter((p) => p.cdpSupported).length;
+            const extReady = browserStatus?.state === 'ready';
+            const anyReady = bitReady || extReady;
+            return (
+              <button
+                type="button"
+                className="sidebar-local"
+                onClick={() => {
+                  setPage('settings');
+                  void checkBrowser(false);
+                }}
+                title="点击管理比特浏览器连接与多店并发设置"
+              >
+                <div className="local-status">
+                  <span
+                    className={`breath ${
+                      checkingBrowser
+                        ? 'wait'
+                        : anyReady
+                          ? 'on'
+                          : bitStatus || browserStatus
+                            ? 'warn'
+                            : 'off'
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    {checkingBrowser
+                      ? '检测比特浏览器…'
+                      : bitReady
+                        ? '比特浏览器已连接'
+                        : extReady
+                          ? '扩展浏览器已连接'
+                          : bitStatus || browserStatus
+                            ? '比特浏览器未启动'
+                            : '本机工作空间'}
+                  </span>
+                  <ChevronRight size={14} strokeWidth={1.75} className="local-chevron" />
+                </div>
+                <p>
+                  {bitReady
+                    ? `免扩展直连 · ${chromeCount} 个 Chrome 窗口`
+                    : '启动比特浏览器后免扩展多店并发'}
+                </p>
+              </button>
+            );
+          })()}
         </div>
       </aside>
       <div className="shell">
@@ -706,6 +781,33 @@ export default function App() {
                 onLibraryChanged={refresh}
                 onOpenLibrary={() => setPage('products')}
                 onBrowserSetup={showBrowserSetup}
+              />
+            ) : null}
+          </div>
+          <div hidden={page !== 'ai-image'}>
+            {!loading && !fatal ? (
+              <AiImageStudio
+                products={data.products}
+                onNotice={setNotice}
+                onCommitted={(res, extraCommittedCount) => {
+                  acceptWorkspace(res.workspace);
+                  const prefix =
+                    extraCommittedCount && extraCommittedCount > 1
+                      ? `已一次性写入 ${extraCommittedCount} 个平台的商品资料；`
+                      : '';
+                  if (res.issues.length === 0) {
+                    setPendingAutoPickIds([]);
+                    setSelected(new Set([res.product.id]));
+                    setPicking(true);
+                    setNotice(`${prefix}商品「${res.product.code}」校验通过，请选择上架店铺`);
+                  } else {
+                    setPendingAutoPickIds([res.product.id]);
+                    setPending([structuredClone(res.product)]);
+                    setNotice(
+                      `${prefix}图片与标题已写入「${res.product.code}」，补齐 ${res.issues.length} 项必填项即可自动进入选店上架`,
+                    );
+                  }
+                }}
               />
             ) : null}
           </div>
@@ -1213,11 +1315,11 @@ export default function App() {
                     ) : (
                       <button
                         className="button primary"
-                        disabled={!chosen.length || running}
+                        disabled={!chosen.length || !canLaunchAnotherShop}
                         onClick={() => setPicking(true)}
                       >
                         <Store size={16} strokeWidth={1.75} />
-                        选择店铺
+                        {running && canLaunchAnotherShop ? '再选店铺并发上新' : '选择店铺'}
                       </button>
                     )}
                   </div>
@@ -1227,14 +1329,16 @@ export default function App() {
           ) : null}
           {page === 'settings' ? (
             <Settings
+              bitStatus={bitStatus}
               browserStatus={browserStatus}
               checkingBrowser={checkingBrowser}
               version={data.version}
               updateState={updateState}
               encryptionAvailable={data.encryptionAvailable}
-              onCheckBrowser={() => void checkBrowser(true)}
+              onCheckBrowser={() => void checkBrowser(false)}
               onBrowserSetup={showBrowserSetup}
               onAgentSettings={() => setAgentSettings(true)}
+              onAiImageSettings={() => setAiImageSettingsOpen(true)}
               onUpdates={showUpdates}
               onOpenSandbox={() => setPage('sandbox')}
               onDataFolder={() => {
@@ -1346,6 +1450,9 @@ export default function App() {
         />
       ) : null}
       {agentSettings ? <AgentSettings onClose={() => setAgentSettings(false)} /> : null}
+      {aiImageSettingsOpen ? (
+        <AiImageProviderModal onClose={() => setAiImageSettingsOpen(false)} />
+      ) : null}
       {envNotice ? (
         <EnvCheckDialog
           report={envNotice}
@@ -1370,11 +1477,28 @@ export default function App() {
           initial={pending}
           existing={data.products}
           shops={data.shops}
-          onClose={() => setPending(null)}
+          onClose={() => {
+            setPending(null);
+            setPendingAutoPickIds([]);
+          }}
           onSaved={async () => {
-            await refresh();
+            const latest = await window.desktop.load();
+            acceptWorkspace(latest);
+            setPending(null);
+            const autoIds = pendingAutoPickIds;
+            setPendingAutoPickIds([]);
+            const readyAutoIds = autoIds.filter((id) => {
+              const p = latest.products.find((item) => item.id === id);
+              return p && problems(p).length === 0;
+            });
             setPage('products');
-            setNotice('商品资料已保存');
+            if (readyAutoIds.length) {
+              setSelected(new Set(readyAutoIds));
+              setPicking(true);
+              setNotice('商品资料已补齐并保存，请选择目标店铺并发上架');
+            } else {
+              setNotice('商品资料已保存');
+            }
           }}
         />
       ) : null}

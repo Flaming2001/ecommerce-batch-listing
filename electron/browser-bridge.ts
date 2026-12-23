@@ -4,6 +4,9 @@ import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { ExecutionError } from './execution';
 import { BridgeSetup } from './bridge-setup';
+import { BitBrowserClient } from './bitbrowser-client';
+import { CdpTransport } from './cdp-transport';
+import type { ShopBrowserProfile } from '../src/types';
 
 export type Node = {
   role?: string;
@@ -60,9 +63,21 @@ export class BrowserBridge {
     ]);
   }
   private url = 'http://127.0.0.1:10086';
+  private activeProfile?: ShopBrowserProfile;
+  private cdp?: CdpTransport;
   // The daemon outlives browser/App restarts. Keep one session for this adapter's
   // entire queue, without inheriting old tab IDs from an earlier App process.
   private readonly session = `goods-workspace-${randomUUID()}`;
+  sameProfile(next?: ShopBrowserProfile): boolean {
+    const a = this.activeProfile;
+    if (!a && !next) return true;
+    if (!a || !next) return false;
+    return (
+      a.provider === next.provider &&
+      a.profileId === next.profileId &&
+      (a.apiUrl || '') === (next.apiUrl || '')
+    );
+  }
   async call<T = unknown>(
     action: string,
     args: Record<string, unknown> = {},
@@ -70,6 +85,9 @@ export class BrowserBridge {
   ): Promise<T> {
     // 暂停/超时后不再发出任何新命令（闸自己会抛带指引的 ExecutionError）。
     bridgeGate.getStore()?.();
+    if (this.cdp) {
+      return await this.cdp.call<T>(action, args, timeoutMs);
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -116,10 +134,35 @@ export class BrowserBridge {
       clearTimeout(timer);
     }
   }
-  async connect() {
-    const status = await new BridgeSetup().start();
-    if (status.state !== 'ready') throw new ExecutionError('browser_unavailable', status.message);
-    this.url = status.httpAddress;
+  async connect(profile?: ShopBrowserProfile) {
+    if (profile?.provider === 'bitbrowser') {
+      if (!this.cdp?.connected || !this.sameProfile(profile)) {
+        this.cdp?.close();
+        this.cdp = undefined;
+        let opened: { ws: string };
+        try {
+          opened = await new BitBrowserClient(profile.apiUrl).openProfile(profile.profileId);
+        } catch (error) {
+          throw new ExecutionError(
+            'browser_unavailable',
+            `无法打开或连接比特浏览器窗口（${profile.profileName || (profile.profileSeq ? `#${profile.profileSeq}` : profile.profileId)}）：${(error as Error).message}`,
+          );
+        }
+        const transport = new CdpTransport(opened.ws);
+        await transport.connect();
+        this.cdp = transport;
+        this.activeProfile = { ...profile };
+      }
+    } else {
+      if (this.cdp) {
+        this.cdp.close();
+        this.cdp = undefined;
+      }
+      this.activeProfile = undefined;
+      const status = await new BridgeSetup().start();
+      if (status.state !== 'ready') throw new ExecutionError('browser_unavailable', status.message);
+      this.url = status.httpAddress;
+    }
     // The extension may be connected in a different browser from the OS default.
     // Select/create the tab through that same connection; openExternal + active:true
     // can open Edge while every subsequent command is sent to Chrome.

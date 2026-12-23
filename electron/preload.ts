@@ -50,6 +50,9 @@ const api: DesktopApi = {
     return () => ipcRenderer.removeListener('updates:changed', receive);
   },
   browserConnection: () => call('browser:connection'),
+  bitbrowserList: (apiUrl?: string) => call('bitbrowser:list', apiUrl),
+  concurrencyGet: () => call('concurrency:get'),
+  concurrencySet: (maxConcurrentShops: number) => call('concurrency:set', maxConcurrentShops),
   repairBrowserConnection: () => call('browser:repair'),
   exportBrowserExtension: () => call('browser:export-extension'),
   copyBrowserExtensionPath: () => call('browser:copy-extension-path'),
@@ -109,7 +112,7 @@ const api: DesktopApi = {
     ipcRenderer.on('tasks:changed', receive);
     return () => ipcRenderer.removeListener('tasks:changed', receive);
   },
-  stopTasks: () => call('tasks:stop'),
+  stopTasks: (shopId?: string) => call('tasks:stop', shopId),
   openEvidence: (id) => call('tasks:evidence', id),
   downloadTemplate: (kind, platform) => call('template:download', { kind, platform }),
   showDataFolder: () => call('workspace:folder'),
@@ -124,6 +127,29 @@ const api: DesktopApi = {
   mcpUpdate: (input) => call('mcp:update', input),
   mcpCopyConfig: () => call('mcp:copy-config'),
   mcpCopyPrompt: () => call('mcp:copy-prompt'),
+  aiImageConfigGet: () => call('aiImage:configGet'),
+  aiImageConfigSave: (input) => call('aiImage:configSave', input),
+  aiImageConfigDelete: (id) => call('aiImage:configDelete', id),
+  aiImageConfigSetActive: (id) => call('aiImage:configSetActive', id),
+  aiImageConfigTest: (input) => call('aiImage:configTest', input),
+  aiImagePickRefImages: () => call('aiImage:pickRefImages'),
+  aiImageImportRefPaths: (files) => {
+    const paths = Array.from(files || [])
+      .map((file) => {
+        try {
+          return webUtils.getPathForFile(file);
+        } catch {
+          return '';
+        }
+      })
+      .filter(Boolean);
+    return call('aiImage:importRefPaths', paths);
+  },
+  aiImagePickLocalResult: () => call('aiImage:pickLocalResult'),
+  aiImageGenerateTitles: (input) => call('aiImage:generateTitles', input),
+  aiImagePlanSlots: (input) => call('aiImage:planSlots', input),
+  aiImageGenerateSlot: (input) => call('aiImage:generateSlot', input),
+  aiImageCommitProduct: (input) => call('aiImage:commitProduct', input),
   onWorkspaceChanged: (listener) => {
     const receive = (_event: Electron.IpcRendererEvent, ws: Parameters<typeof listener>[0]) =>
       listener(ws);

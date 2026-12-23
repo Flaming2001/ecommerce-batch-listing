@@ -3,7 +3,7 @@
   "productName": "商品运营台",
   "version": "0.1.71",
   "private": true,
-  "description": "电商批量上架助手，从 Excel 导入商品资料并批量保存店铺草稿",
+  "description": "电商批量上架助手：AI 生图、Excel 资料库、比特浏览器多店并发与 MCP 自动保存草稿",
   "author": "商品运营台项目",
   "main": "dist-electron/electron/main.js",
   "scripts": {
@@ -91,5 +91,5 @@
     ]
   },
   "packageManager": "pnpm@11.19.0",
-  "license": "PolyForm-Noncommercial-1.0.0"
+  "license": "Apache-2.0"
 }

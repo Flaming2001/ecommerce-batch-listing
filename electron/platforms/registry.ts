@@ -46,21 +46,21 @@ export type PlatformRuntime = {
 
 export class PlatformRegistry {
   private readonly runtimes: Record<PlatformId, PlatformRuntime>;
-  constructor(userDataDirectory: string, decrypt: (shop: Shop) => Promise<string>) {
-    const pdd = new PddAdapter(userDataDirectory, decrypt);
-    const taobao = new TaobaoAdapter(userDataDirectory, decrypt);
-    const douyin = new DouyinAdapter(userDataDirectory, decrypt);
+  private readonly profileRuntimes = new Map<string, PlatformRuntime>();
+  constructor(
+    private readonly userDataDirectory: string,
+    private readonly decrypt: (shop: Shop) => Promise<string>,
+  ) {
     this.runtimes = {
-      pdd: {
-        id: 'pdd',
-        portal: platformMeta('pdd').portal,
-        adapter: pdd,
-        verifyLogin: (shop, mode, onEvent) => pdd.verifyLogin(shop, mode, onEvent),
-        inspectDiagnosis: (task, shop) => pdd.inspectDiagnosis(task, shop),
-        recoverPage: (task, shop, action) => pdd.recoverPage(task, shop, action),
-        installTemplates: (shop, editUrls) => pdd.installTemplates(shop, editUrls),
-      },
-      taobao: {
+      pdd: this.createRuntime('pdd'),
+      taobao: this.createRuntime('taobao'),
+      douyin: this.createRuntime('douyin'),
+    };
+  }
+  private createRuntime(platform: PlatformId): PlatformRuntime {
+    if (platform === 'taobao') {
+      const taobao = new TaobaoAdapter(this.userDataDirectory, this.decrypt);
+      return {
         id: 'taobao',
         portal: platformMeta('taobao').portal,
         adapter: taobao,
@@ -70,8 +70,11 @@ export class PlatformRegistry {
         },
         inspectDiagnosis: (task, shop) => taobao.inspectDiagnosis(task, shop),
         recoverPage: (task, shop, action) => taobao.recoverPage(task, shop, action),
-      },
-      douyin: {
+      };
+    }
+    if (platform === 'douyin') {
+      const douyin = new DouyinAdapter(this.userDataDirectory, this.decrypt);
+      return {
         id: 'douyin',
         portal: platformMeta('douyin').portal,
         adapter: douyin,
@@ -82,17 +85,39 @@ export class PlatformRegistry {
         inspectDiagnosis: (task, shop) => douyin.inspectDiagnosis(task, shop),
         recoverPage: (task, shop, action) => douyin.recoverPage(task, shop, action),
         probeVisibleBrand: (shop) => douyin.probeVisibleBrand(shop),
-      },
+      };
+    }
+    const pdd = new PddAdapter(this.userDataDirectory, this.decrypt);
+    return {
+      id: 'pdd',
+      portal: platformMeta('pdd').portal,
+      adapter: pdd,
+      verifyLogin: (shop, mode, onEvent) => pdd.verifyLogin(shop, mode, onEvent),
+      inspectDiagnosis: (task, shop) => pdd.inspectDiagnosis(task, shop),
+      recoverPage: (task, shop, action) => pdd.recoverPage(task, shop, action),
+      installTemplates: (shop, editUrls) => pdd.installTemplates(shop, editUrls),
     };
   }
   of(platform: unknown): PlatformRuntime {
     return this.runtimes[requireEnabledPlatform(platform).id];
   }
-  forShop(shop: Pick<Shop, 'platform'> | undefined): PlatformRuntime {
-    return this.of(shop?.platform);
+  forShop(shop: Pick<Shop, 'platform' | 'browserProfile'> | undefined): PlatformRuntime {
+    const platform = requireEnabledPlatform(shop?.platform).id;
+    const profile = shop?.browserProfile;
+    if (!profile?.provider || !profile.profileId) {
+      return this.runtimes[platform];
+    }
+    // 每个比特/隔离浏览器窗口独立持有 Adapter 与 BrowserBridge，互不共享会话状态，支撑多店并发。
+    const key = `${platform}:${profile.provider}:${profile.profileId}`;
+    let runtime = this.profileRuntimes.get(key);
+    if (!runtime) {
+      runtime = this.createRuntime(platform);
+      this.profileRuntimes.set(key, runtime);
+    }
+    return runtime;
   }
-  /** 任务执行器按店铺当前平台取适配器。 */
-  adapterFor(shop: Pick<Shop, 'platform'>): PlatformAdapter {
+  /** 任务执行器按店铺当前平台与隔离环境取独立适配器。 */
+  adapterFor(shop: Pick<Shop, 'platform' | 'browserProfile'>): PlatformAdapter {
     return this.forShop(shop).adapter;
   }
 }

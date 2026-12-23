@@ -3,8 +3,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type {
+  AiImageCommitRequest,
+  AiImageGenerateSlotRequest,
+  AiImagePlanRequest,
+  AiImagePlanResponse,
+  AiImageSlotPlan,
+  Asset,
   BrowserConnectionStatus,
   CollectionState,
+  ImageProviderSettings,
   McpConfig,
   McpStatus,
   Product,
@@ -12,7 +19,13 @@ import type {
   Task,
 } from '../src/types';
 import { normalizePlatform, platformMeta, type PlatformId } from '../src/platforms';
-import { fields, missingSkuImages, problems } from '../src/domain';
+import {
+  fields,
+  isDouyinProduct,
+  isTaobaoProduct,
+  missingSkuImages,
+  problems,
+} from '../src/domain';
 
 const DEFAULT_PORT = 19527;
 const PROTOCOL_VERSION = '2025-03-26';
@@ -54,6 +67,50 @@ export interface McpRuntime {
     goodsIds: string[];
   }) => Promise<CollectionState>;
   stopTasks: () => Promise<void>;
+  aiImage?: {
+    getConfig: () => Promise<ImageProviderSettings>;
+    importRefPaths: (paths: string[]) => Promise<Asset[]>;
+    generateTitles: (input: {
+      platforms: PlatformId[];
+      productDescription: string;
+      currentTitle?: string;
+    }) => Promise<{
+      titles: Partial<Record<PlatformId, { title: string; shortTitle?: string }>>;
+      usedAi: boolean;
+    }>;
+    planSlots: (input: AiImagePlanRequest) => Promise<AiImagePlanResponse>;
+    generateSlot: (
+      input: AiImageGenerateSlotRequest,
+    ) => Promise<{ asset: Asset; durationMs: number }>;
+    generateBatch: (input: {
+      providerId?: string;
+      platform: PlatformId;
+      slots: AiImageSlotPlan[];
+      referenceAssetIds?: string[];
+      renderText?: boolean;
+    }) => Promise<{
+      total: number;
+      succeeded: number;
+      failed: number;
+      results: {
+        slotId: string;
+        group: AiImageSlotPlan['group'];
+        role: string;
+        ok: boolean;
+        durationMs?: number;
+        asset?: Asset & { filePath: string };
+        error?: string;
+      }[];
+      commitSlots: { group: AiImageSlotPlan['group']; assetId: string }[];
+    }>;
+    previewAsset: (assetId: string) => Promise<{
+      asset: Asset & { filePath: string };
+      mimeType: 'image/jpeg' | 'image/png';
+      base64: string;
+    }>;
+    assetFilePath: (assetId: string) => string;
+    commitProduct: (input: AiImageCommitRequest) => { product: Product; issues: string[] };
+  };
 }
 
 type JsonRpcRequest = {
@@ -67,8 +124,8 @@ const maskAccount = (account: string) =>
   /^\d{11}$/.test(account) ? `${account.slice(0, 3)}****${account.slice(-4)}` : account;
 
 function productPlatform(product: Product) {
-  if (product.templateFormat === 'douyin-v1') return 'douyin' as const;
-  if (product.templateFormat === 'taobao-v1') return 'taobao' as const;
+  if (product.templateFormat === 'douyin-v1' || isDouyinProduct(product)) return 'douyin' as const;
+  if (product.templateFormat === 'taobao-v1' || isTaobaoProduct(product)) return 'taobao' as const;
   return 'pdd' as const;
 }
 
@@ -168,6 +225,12 @@ export const LISTING_SOP_TEXT = [
   '   - 若价格/库存/3C 编号等业务参数用户尚未提供，请向用户确认后再提交，或明确标注为草稿测试价并提醒用户核对。',
   '4. 本机自检补漏：检查 upsert_product / import_paths / list_products 返回的 complete、problems 和 missingSkuImages；若存在缺失项，用 upsert_product 补齐直到 complete=true。',
   '5. 借用通道保存草稿并追踪：调用 save_to_draft(shopId, productIds) 启动自动填写与保存草稿；随后轮询 get_tasks(taskIds) 查看进度。若任务报错（如某类目属性选项名略有差异），按 error.message 用 upsert_product 修正后重新调用 save_to_draft；成功后向用户汇报后台草稿编号 goodsId，由人工最终核对发布。',
+  '',
+  'AI 生成平台主图与详情图闭环：',
+  '- 先调用 ai_image_list_providers 确认已配置的生图渠道（绝不泄露密钥）；如有本地实拍参考图，先调用 ai_image_import_references(paths) 获取 referenceAssetIds。',
+  '- 调用 ai_image_plan_slots(platforms, productDescription, mainCount?, detailCount?) 自动识别品类模板并生成各平台合规标题与分镜（也可单独调用 ai_image_generate_titles 生成标题）。',
+  '- 优先调用 ai_image_generate_batch(platform, slots, referenceAssetIds?) 一次并发生成整套平台合规图（自动限流并裁切 <3MB，返回 commitSlots 与 filePath）；如需多模态视觉自检，可调用 ai_image_preview_asset(assetId) 查看缩略图，不满意的图位再单独调 ai_image_generate_slot 重绘。',
+  '- 调用 ai_image_commit_product(platform, productInfo, slots) 将生成的图片（或外部生成的本地图片经 ai_image_import_references 导入后的 assetId）直接写入商品资料库，再用 upsert_product 补全缺失项后调用 save_to_draft(shopId, [productId]) 完成一键上新。',
 ].join('\n');
 
 function buildTemplateSpec(platform: PlatformId, templatesDir: string) {
@@ -371,7 +434,10 @@ const TOOL_DEFINITIONS = [
         code: { type: 'string', description: '商品编码（必填，同一资料库内唯一）' },
         title: { type: 'string', description: '商品标题' },
         shortTitle: { type: 'string', description: '抖店短标题（可选）' },
-        category: { type: 'string', description: '商品类目名称或完整类目路径（优先参考同店在售老品）' },
+        category: {
+          type: 'string',
+          description: '商品类目名称或完整类目路径（优先参考同店在售老品）',
+        },
         brand: { type: 'string', description: '品牌名称（如 无品牌/无注册商标）' },
         material: { type: 'string', description: '材质（可选）' },
         audience: { type: 'string', description: '适用人群（可选）' },
@@ -427,7 +493,8 @@ const TOOL_DEFINITIONS = [
               spec: { type: 'string', description: '规格描述（若传了 options 可留空自动拼接）' },
               options: {
                 type: 'array',
-                description: '多维规格数组，如 [{name:"型号",value:"普通"},{name:"颜色",value:"左-主驾"}]',
+                description:
+                  '多维规格数组，如 [{name:"型号",value:"普通"},{name:"颜色",value:"左-主驾"}]',
                 items: {
                   type: 'object',
                   properties: {
@@ -441,7 +508,10 @@ const TOOL_DEFINITIONS = [
               single: { type: 'string', description: '单买价（拼多多须 >= 拼单价）' },
               stock: { type: 'string', description: '库存数量' },
               code: { type: 'string', description: 'SKU 编码（可选）' },
-              imagePath: { type: 'string', description: '本机规格图绝对路径（可选，自动校验入库）' },
+              imagePath: {
+                type: 'string',
+                description: '本机规格图绝对路径（可选，自动校验入库）',
+              },
             },
           },
         },
@@ -554,6 +624,286 @@ const TOOL_DEFINITIONS = [
     inputSchema: {
       type: 'object',
       properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'ai_image_list_providers',
+    description:
+      '列出本机已配置的 AI 生图平台渠道预设（OpenAI 兼容、Gemini / Nano Banana、火山即梦、阿里云通义万相）、当前激活渠道及是否已保存密钥（绝不返回明文 API Key）。',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'ai_image_import_references',
+    description:
+      '从本机磁盘导入 1~5 张本地 PNG/JPG 图片到工作台资产库并返回 assetId 列表。既可用作 AI 生图的产品实拍参考图（referenceAssetIds），也可将外部工具生成的成品图导入后直接通过 ai_image_commit_product 绑定到商品主图/详情图。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        paths: {
+          type: 'array',
+          items: { type: 'string' },
+          minItems: 1,
+          maxItems: 10,
+          description: '本地 PNG/JPEG 图片文件绝对路径数组',
+        },
+      },
+      required: ['paths'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'ai_image_generate_titles',
+    description:
+      '根据产品说明为指定的一个或多个电商平台（pdd/taobao/douyin）生成符合平台字数红线（≤60 字节）的商品标题（抖店同步生成 30 字内导购短标题）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        platforms: {
+          type: 'array',
+          items: { type: 'string', enum: ['pdd', 'taobao', 'douyin'] },
+          minItems: 1,
+          description: '目标平台列表，支持一次多选',
+        },
+        productDescription: {
+          type: 'string',
+          description: '产品说明、核心卖点、规格或价格等任意文字描述',
+        },
+        currentTitle: {
+          type: 'string',
+          description: '可选，参考原标题',
+        },
+      },
+      required: ['platforms', 'productDescription'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'ai_image_plan_slots',
+    description:
+      '根据产品说明自动识别电商品类套图模板（通用/家居/3C数码/美妆医药/服饰/食品），一次性为一个或多个平台生成商品标题与结构化主图/详情图分镜方案（支持自定义主图 1~10 张、详情图 0~20 张）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        platforms: {
+          type: 'array',
+          items: { type: 'string', enum: ['pdd', 'taobao', 'douyin'] },
+          minItems: 1,
+          description: '目标平台列表，默认 ["pdd"]',
+        },
+        productDescription: {
+          type: 'string',
+          description: '产品说明文字（自动识别品类模板与卖点）',
+        },
+        templateId: {
+          type: 'string',
+          enum: ['auto', 'general', 'home', 'electronics', 'beauty_health', 'apparel', 'food'],
+          description: '可选，默认 auto 自动识别品类模板',
+        },
+        style: {
+          type: 'string',
+          enum: ['ecommerce', 'minimal', 'premium', 'warm', 'whitebg'],
+          description: '可选，光影风格，默认 ecommerce',
+        },
+        renderText: {
+          type: 'boolean',
+          description: '是否允许画面带中文卖点文字，默认 true',
+        },
+        mainCount: {
+          type: 'number',
+          description: '主图张数（1~10），默认 5',
+        },
+        detailCount: {
+          type: 'number',
+          description: '详情图张数（0~20），默认 4',
+        },
+        taobaoExtras: {
+          type: 'object',
+          properties: {
+            threeToFour: { type: 'boolean' },
+            whiteBg: { type: 'boolean' },
+            usp: { type: 'boolean' },
+          },
+          description: '淘宝专属图位开关（3:4 竖图 / 纯白底图 / 卖点图）',
+        },
+        useAiPlanner: {
+          type: 'boolean',
+          description: '已配置 Agent 文本模型时是否调用其深度润色分镜，默认 true',
+        },
+      },
+      required: ['productDescription'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'ai_image_generate_slot',
+    description:
+      '调用本机已配置的 AI 生图渠道生成单张图片，并自动按目标平台规格（1:1 / 3:4、>480px、<3MB）裁切压缩后写入本机资产库，返回 assetId 与尺寸元数据。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        providerId: {
+          type: 'string',
+          description: '可选，指定生图渠道 ID（默认使用当前激活渠道）',
+        },
+        platform: {
+          type: 'string',
+          enum: ['pdd', 'taobao', 'douyin'],
+          description: '目标平台',
+        },
+        slot: {
+          type: 'object',
+          description:
+            '来自 ai_image_plan_slots 的单个图位对象（含 id/group/role/aspectRatio/targetWidth/targetHeight/copyText/prompt）',
+          properties: {
+            id: { type: 'string' },
+            group: { type: 'string', enum: ['main', 'detail', 'threeToFour', 'whiteBg', 'usp'] },
+            role: { type: 'string' },
+            aspectRatio: { type: 'string', enum: ['1:1', '3:4'] },
+            targetWidth: { type: 'number' },
+            targetHeight: { type: 'number' },
+            copyText: { type: 'string' },
+            prompt: { type: 'string' },
+            enabled: { type: 'boolean' },
+          },
+          required: ['id', 'group', 'aspectRatio', 'targetWidth', 'targetHeight', 'prompt'],
+        },
+        referenceAssetIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '可选，产品实拍参考图 assetId 列表（来自 ai_image_import_references）',
+        },
+        renderText: {
+          type: 'boolean',
+          description: '是否允许画面带中文卖点文字，默认 true',
+        },
+      },
+      required: ['platform', 'slot'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'ai_image_generate_batch',
+    description:
+      '批量并发生成一整套平台合规图片（自动遵循生图渠道并发上限 1~3，单张失败不影响同批其它图位），返回每张图的 assetId、filePath 以及可直接传给 ai_image_commit_product 的 commitSlots 数组。比逐张调用 ai_image_generate_slot 快 2~3 倍且省 token。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        providerId: {
+          type: 'string',
+          description: '可选，指定生图渠道 ID（默认使用当前激活渠道）',
+        },
+        platform: {
+          type: 'string',
+          enum: ['pdd', 'taobao', 'douyin'],
+          description: '目标平台',
+        },
+        slots: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 30,
+          description: '来自 ai_image_plan_slots 的图位数组',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              group: { type: 'string', enum: ['main', 'detail', 'threeToFour', 'whiteBg', 'usp'] },
+              role: { type: 'string' },
+              aspectRatio: { type: 'string', enum: ['1:1', '3:4'] },
+              targetWidth: { type: 'number' },
+              targetHeight: { type: 'number' },
+              copyText: { type: 'string' },
+              prompt: { type: 'string' },
+              enabled: { type: 'boolean' },
+            },
+            required: ['id', 'group', 'aspectRatio', 'targetWidth', 'targetHeight', 'prompt'],
+          },
+        },
+        referenceAssetIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '可选，产品实拍参考图 assetId 列表',
+        },
+        renderText: {
+          type: 'boolean',
+          description: '是否允许画面带中文卖点文字，默认 true',
+        },
+      },
+      required: ['platform', 'slots'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'ai_image_preview_asset',
+    description:
+      '以 MCP 原生图片块（image）返回指定 assetId 的缩略图预览与尺寸信息，方便多模态 Agent 视觉自检生成效果（检查有无文字乱码、产品变形或比例异常），发现瑕疵可直接用 ai_image_generate_slot 重绘该张。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        assetId: {
+          type: 'string',
+          description:
+            '图片资产 ID（来自 ai_image_generate_batch / ai_image_generate_slot / ai_image_import_references）',
+        },
+      },
+      required: ['assetId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'ai_image_commit_product',
+    description:
+      '将生成或导入的平台合规图片（slots: [{group, assetId}]）与商品基础资料一键写入本机商品资料库（新建或更新已有商品），返回标准商品摘要与剩余校验项，可直接衔接 upsert_product 与 save_to_draft 保存草稿。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        platform: {
+          type: 'string',
+          enum: ['pdd', 'taobao', 'douyin'],
+          description: '目标平台',
+        },
+        existingProductId: {
+          type: 'string',
+          description: '可选，若要替换/更新已有商品图片则传入该商品 ID',
+        },
+        replaceExistingImages: {
+          type: 'boolean',
+          description: '更新已有商品时是否替换原有主图/详情图，默认 true',
+        },
+        productInfo: {
+          type: 'object',
+          properties: {
+            code: { type: 'string' },
+            title: { type: 'string' },
+            shortTitle: { type: 'string' },
+            category: { type: 'string' },
+            brand: { type: 'string' },
+            spec: { type: 'string' },
+            groupPrice: { type: 'string' },
+            singlePrice: { type: 'string' },
+            stock: { type: 'string' },
+          },
+          required: ['title'],
+        },
+        slots: {
+          type: 'array',
+          minItems: 1,
+          items: {
+            type: 'object',
+            properties: {
+              group: { type: 'string', enum: ['main', 'detail', 'threeToFour', 'whiteBg', 'usp'] },
+              assetId: { type: 'string' },
+            },
+            required: ['group', 'assetId'],
+          },
+          description: '要写入该商品的图片槽位与 assetId 列表',
+        },
+      },
+      required: ['platform', 'productInfo', 'slots'],
       additionalProperties: false,
     },
   },
@@ -905,14 +1255,34 @@ export class LocalMcpServer {
             : {};
         try {
           const data = await this.callTool(toolName, args);
-          writeJson(res, 200, {
-            jsonrpc: '2.0',
-            id,
-            result: {
-              content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
-              structuredContent: data,
-            },
-          });
+          if (
+            data &&
+            typeof data === 'object' &&
+            '__mcpContent' in data &&
+            Array.isArray((data as { __mcpContent?: unknown }).__mcpContent)
+          ) {
+            const multi = data as {
+              __mcpContent: unknown[];
+              __structured?: Record<string, unknown>;
+            };
+            writeJson(res, 200, {
+              jsonrpc: '2.0',
+              id,
+              result: {
+                content: multi.__mcpContent,
+                ...(multi.__structured ? { structuredContent: multi.__structured } : {}),
+              },
+            });
+          } else {
+            writeJson(res, 200, {
+              jsonrpc: '2.0',
+              id,
+              result: {
+                content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
+                structuredContent: data,
+              },
+            });
+          }
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           writeJson(res, 200, {
@@ -1245,6 +1615,234 @@ export class LocalMcpServer {
       case 'stop_tasks': {
         await this.runtime.stopTasks();
         return { stopped: true, runnerActive: this.runtime.isRunnerActive() };
+      }
+
+      case 'ai_image_list_providers': {
+        if (!this.runtime.aiImage) throw new Error('当前版本未启用 AI 生图模块');
+        const settings = await this.runtime.aiImage.getConfig();
+        return {
+          activeId: settings.activeId,
+          presets: settings.presets.map((p) => ({
+            id: p.id,
+            name: p.name,
+            protocol: p.protocol,
+            baseUrl: p.baseUrl,
+            model: p.model,
+            concurrency: p.concurrency,
+            keySaved: p.keySaved,
+            isActive: p.id === settings.activeId,
+          })),
+        };
+      }
+
+      case 'ai_image_import_references': {
+        if (!this.runtime.aiImage) throw new Error('当前版本未启用 AI 生图模块');
+        const paths = Array.isArray(args.paths)
+          ? args.paths.filter((p): p is string => typeof p === 'string' && p.trim() !== '')
+          : [];
+        if (!paths.length) throw new Error('请至少提供 1 个本地图片文件路径');
+        const assets = await this.runtime.aiImage.importRefPaths(paths);
+        return {
+          count: assets.length,
+          assets: assets.map((a) => ({
+            id: a.id,
+            name: a.name,
+            width: a.width,
+            height: a.height,
+            bytes: a.bytes,
+            format: a.format,
+            filePath: this.runtime.aiImage!.assetFilePath(a.id),
+          })),
+        };
+      }
+
+      case 'ai_image_generate_titles': {
+        if (!this.runtime.aiImage) throw new Error('当前版本未启用 AI 生图模块');
+        const platforms = Array.isArray(args.platforms)
+          ? args.platforms.map((p) => normalizePlatform(p))
+          : (['pdd'] as PlatformId[]);
+        const productDescription =
+          typeof args.productDescription === 'string' ? args.productDescription.trim() : '';
+        if (!productDescription) throw new Error('请提供 productDescription 产品说明');
+        return this.runtime.aiImage.generateTitles({
+          platforms,
+          productDescription,
+          currentTitle: typeof args.currentTitle === 'string' ? args.currentTitle : undefined,
+        });
+      }
+
+      case 'ai_image_plan_slots': {
+        if (!this.runtime.aiImage) throw new Error('当前版本未启用 AI 生图模块');
+        const platforms = Array.isArray(args.platforms)
+          ? args.platforms.map((p) => normalizePlatform(p))
+          : (['pdd'] as PlatformId[]);
+        const productDescription =
+          typeof args.productDescription === 'string' ? args.productDescription.trim() : '';
+        if (!productDescription) throw new Error('请提供 productDescription 产品说明');
+        return this.runtime.aiImage.planSlots({
+          platforms,
+          productDescription,
+          templateId:
+            typeof args.templateId === 'string'
+              ? (args.templateId as AiImagePlanRequest['templateId'])
+              : 'auto',
+          style:
+            typeof args.style === 'string'
+              ? (args.style as AiImagePlanRequest['style'])
+              : 'ecommerce',
+          renderText: args.renderText !== false,
+          mainCount: typeof args.mainCount === 'number' ? args.mainCount : 5,
+          detailCount: typeof args.detailCount === 'number' ? args.detailCount : 4,
+          taobaoExtras:
+            args.taobaoExtras && typeof args.taobaoExtras === 'object'
+              ? (args.taobaoExtras as AiImagePlanRequest['taobaoExtras'])
+              : undefined,
+          useAiPlanner: args.useAiPlanner !== false,
+        });
+      }
+
+      case 'ai_image_generate_slot': {
+        if (!this.runtime.aiImage) throw new Error('当前版本未启用 AI 生图模块');
+        const platform = normalizePlatform(args.platform);
+        const rawSlot = args.slot as Partial<AiImageSlotPlan> | undefined;
+        if (!rawSlot || typeof rawSlot !== 'object' || !rawSlot.id || !rawSlot.prompt) {
+          throw new Error('请提供完整的 slot 分镜参数');
+        }
+        const slot: AiImageSlotPlan = {
+          id: String(rawSlot.id),
+          group: (rawSlot.group || 'main') as AiImageSlotPlan['group'],
+          role: String(rawSlot.role || rawSlot.id),
+          aspectRatio: rawSlot.aspectRatio === '3:4' ? '3:4' : '1:1',
+          targetWidth: Number(rawSlot.targetWidth) || 800,
+          targetHeight: Number(rawSlot.targetHeight) || 800,
+          copyText: typeof rawSlot.copyText === 'string' ? rawSlot.copyText : '',
+          prompt: String(rawSlot.prompt),
+          enabled: rawSlot.enabled !== false,
+        };
+        const referenceAssetIds = Array.isArray(args.referenceAssetIds)
+          ? args.referenceAssetIds.filter(
+              (id): id is string => typeof id === 'string' && !!id.trim(),
+            )
+          : [];
+        const res = await this.runtime.aiImage.generateSlot({
+          providerId: typeof args.providerId === 'string' ? args.providerId : undefined,
+          platform,
+          slot,
+          referenceAssetIds,
+          renderText: args.renderText !== false,
+        });
+        return {
+          durationMs: res.durationMs,
+          asset: {
+            id: res.asset.id,
+            name: res.asset.name,
+            width: res.asset.width,
+            height: res.asset.height,
+            bytes: res.asset.bytes,
+            format: res.asset.format,
+            filePath: this.runtime.aiImage.assetFilePath(res.asset.id),
+          },
+        };
+      }
+
+      case 'ai_image_generate_batch': {
+        if (!this.runtime.aiImage) throw new Error('当前版本未启用 AI 生图模块');
+        const platform = normalizePlatform(args.platform);
+        const rawSlots = Array.isArray(args.slots) ? args.slots : [];
+        const slots: AiImageSlotPlan[] = rawSlots
+          .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+          .map((rawSlot, idx) => ({
+            id: String(rawSlot.id || `slot_${idx + 1}`),
+            group: (rawSlot.group || 'main') as AiImageSlotPlan['group'],
+            role: String(rawSlot.role || rawSlot.id || `图位 ${idx + 1}`),
+            aspectRatio: (rawSlot.aspectRatio === '3:4' ? '3:4' : '1:1') as '1:1' | '3:4',
+            targetWidth: Number(rawSlot.targetWidth) || 800,
+            targetHeight: Number(rawSlot.targetHeight) || 800,
+            copyText: typeof rawSlot.copyText === 'string' ? rawSlot.copyText : '',
+            prompt: String(rawSlot.prompt || ''),
+            enabled: rawSlot.enabled !== false,
+          }))
+          .filter((s) => s.prompt.trim().length > 0);
+        if (!slots.length) throw new Error('请至少提供 1 个包含 prompt 的图位');
+        const referenceAssetIds = Array.isArray(args.referenceAssetIds)
+          ? args.referenceAssetIds.filter(
+              (id): id is string => typeof id === 'string' && !!id.trim(),
+            )
+          : [];
+        return this.runtime.aiImage.generateBatch({
+          providerId: typeof args.providerId === 'string' ? args.providerId : undefined,
+          platform,
+          slots,
+          referenceAssetIds,
+          renderText: args.renderText !== false,
+        });
+      }
+
+      case 'ai_image_preview_asset': {
+        if (!this.runtime.aiImage) throw new Error('当前版本未启用 AI 生图模块');
+        const assetId = typeof args.assetId === 'string' ? args.assetId.trim() : '';
+        if (!assetId) throw new Error('请提供 assetId');
+        const preview = await this.runtime.aiImage.previewAsset(assetId);
+        const meta = {
+          id: preview.asset.id,
+          name: preview.asset.name,
+          width: preview.asset.width,
+          height: preview.asset.height,
+          bytes: preview.asset.bytes,
+          format: preview.asset.format,
+          filePath: preview.asset.filePath,
+        };
+        return {
+          __mcpContent: [
+            { type: 'text', text: JSON.stringify(meta, null, 2) },
+            { type: 'image', data: preview.base64, mimeType: preview.mimeType },
+          ],
+          __structured: meta,
+        };
+      }
+
+      case 'ai_image_commit_product': {
+        if (!this.runtime.aiImage) throw new Error('当前版本未启用 AI 生图模块');
+        const platform = normalizePlatform(args.platform);
+        const rawInfo = args.productInfo as Record<string, unknown> | undefined;
+        if (!rawInfo || typeof rawInfo !== 'object' || typeof rawInfo.title !== 'string') {
+          throw new Error('请提供 productInfo.title');
+        }
+        const rawSlots = Array.isArray(args.slots) ? args.slots : [];
+        const slots = rawSlots
+          .filter((s): s is { group: AiImageSlotPlan['group']; assetId: string } =>
+            Boolean(
+              s &&
+              typeof s === 'object' &&
+              typeof (s as Record<string, unknown>).group === 'string' &&
+              typeof (s as Record<string, unknown>).assetId === 'string',
+            ),
+          )
+          .map((s) => ({ group: s.group, assetId: s.assetId }));
+        if (!slots.length) throw new Error('请至少提供 1 个有效的 slots 图片项');
+        const res = this.runtime.aiImage.commitProduct({
+          platform,
+          existingProductId:
+            typeof args.existingProductId === 'string' ? args.existingProductId : undefined,
+          replaceExistingImages: args.replaceExistingImages !== false,
+          productInfo: {
+            code: typeof rawInfo.code === 'string' ? rawInfo.code : undefined,
+            title: rawInfo.title,
+            shortTitle: typeof rawInfo.shortTitle === 'string' ? rawInfo.shortTitle : undefined,
+            category: typeof rawInfo.category === 'string' ? rawInfo.category : undefined,
+            brand: typeof rawInfo.brand === 'string' ? rawInfo.brand : undefined,
+            spec: typeof rawInfo.spec === 'string' ? rawInfo.spec : undefined,
+            groupPrice: typeof rawInfo.groupPrice === 'string' ? rawInfo.groupPrice : undefined,
+            singlePrice: typeof rawInfo.singlePrice === 'string' ? rawInfo.singlePrice : undefined,
+            stock: typeof rawInfo.stock === 'string' ? rawInfo.stock : undefined,
+          },
+          slots,
+        });
+        return {
+          saved: true,
+          summary: summarizeProduct(res.product),
+          issues: res.issues,
+        };
       }
 
       default:

@@ -14,7 +14,24 @@ import {
   MoreHorizontal,
   Pencil,
 } from 'lucide-react';
-import type { Asset, ImageTarget, Product, Shop, ShopInput } from './types';
+import type {
+  Asset,
+  BitBrowserProfileInfo,
+  ImageTarget,
+  Product,
+  Shop,
+  ShopBrowserProfile,
+  ShopInput,
+  ShopListingPriceEnding,
+  ShopListingPriceMode,
+  ShopListingRule,
+  ShopMainImageOrder,
+} from './types';
+import {
+  adjustPriceByRule,
+  describeShopListingRule,
+  normalizeShopListingRule,
+} from './shop-listing-rule';
 import {
   applyImages,
   extraFields,
@@ -1409,12 +1426,26 @@ export function ShopManagement({
                                   boundId,
                                 );
                                 return (
-                                  <span
-                                    className={bind.bound ? 'shop-bound-id' : 'shop-unbound-tag'}
-                                    title={bind.title}
-                                  >
-                                    {bind.label}
-                                  </span>
+                                  <>
+                                    <span
+                                      className={bind.bound ? 'shop-bound-id' : 'shop-unbound-tag'}
+                                      title={bind.title}
+                                    >
+                                      {bind.label}
+                                    </span>
+                                    {shop.browserProfile?.provider === 'bitbrowser' ? (
+                                      <span
+                                        className="shop-bound-id"
+                                        style={{ marginLeft: 6 }}
+                                        title={`比特浏览器免扩展直连（${shop.browserProfile.profileName || shop.browserProfile.profileId}）`}
+                                      >
+                                        比特
+                                        {shop.browserProfile.profileSeq
+                                          ? ` #${shop.browserProfile.profileSeq}`
+                                          : ''}
+                                      </span>
+                                    ) : null}
+                                  </>
                                 );
                               })()}
                             </div>
@@ -1519,7 +1550,7 @@ export function ShopManagement({
           <footer className="account-panel-foot">
             <p>
               <ShieldCheck size={14} strokeWidth={1.75} />
-              账号密码加密保存在本机，执行时通过已连接 Kimi 扩展的浏览器核对登录身份
+              账号密码加密保存在本机，默认通过已绑定的比特浏览器窗口免扩展核对登录身份
             </p>
           </footer>
         </section>
@@ -1658,14 +1689,58 @@ export function ShopEditor({
     account: initial?.account || '',
     password: '',
   });
+  const [browserMode, setBrowserMode] = useState<'extension' | 'bitbrowser'>(
+    !initial || initial.browserProfile?.provider === 'bitbrowser' ? 'bitbrowser' : 'extension',
+  );
+  const [bitProfileId, setBitProfileId] = useState<string>(
+    initial?.browserProfile?.profileId || '',
+  );
+  const [bitProfiles, setBitProfiles] = useState<BitBrowserProfileInfo[]>([]);
+  const [bitLoading, setBitLoading] = useState(false);
+  const [bitNotice, setBitNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [closing, setClosing] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
+
+  const loadBitProfiles = async () => {
+    setBitLoading(true);
+    setBitNotice('');
+    try {
+      const res = await window.desktop.bitbrowserList();
+      if (!res.available) {
+        setBitProfiles([]);
+        setBitNotice(res.message || '未检测到本机比特浏览器，请先启动比特浏览器客户端');
+        return;
+      }
+      setBitProfiles(res.profiles || []);
+      if (!res.profiles?.length) {
+        setBitNotice(
+          '比特浏览器已连接，但当前没有可用窗口，请先在比特浏览器中新建 Chrome 内核窗口',
+        );
+      }
+    } catch (e) {
+      setBitProfiles([]);
+      setBitNotice((e as Error).message || '读取比特浏览器窗口列表失败');
+    } finally {
+      setBitLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (browserMode === 'bitbrowser') {
+      void loadBitProfiles();
+    }
+  }, [browserMode]);
+
+  const initialMode =
+    initial?.browserProfile?.provider === 'bitbrowser' ? 'bitbrowser' : 'extension';
   const dirty =
     form.name !== (initial?.name || '') ||
     form.account !== (initial?.account || '') ||
-    !!form.password;
+    !!form.password ||
+    browserMode !== initialMode ||
+    (browserMode === 'bitbrowser' && bitProfileId !== (initial?.browserProfile?.profileId || ''));
   const requestClose = () => {
     if (!busy) dirty ? setClosing(true) : onClose();
   };
@@ -1688,6 +1763,22 @@ export function ShopEditor({
     setBusy(true);
     setError('');
     try {
+      let browserProfile: ShopBrowserProfile | null = null;
+      if (browserMode === 'bitbrowser') {
+        const picked = bitProfiles.find((p) => p.id === bitProfileId);
+        if (!bitProfileId) {
+          throw Error('请选择要绑定的比特浏览器 Chrome 窗口');
+        }
+        if (picked && !picked.cdpSupported) {
+          throw Error('所选比特窗口不是 Chrome 内核，暂不支持免扩展直连，请改选 Chrome 内核窗口');
+        }
+        browserProfile = {
+          provider: 'bitbrowser',
+          profileId: bitProfileId,
+          profileSeq: picked?.seq ?? initial?.browserProfile?.profileSeq,
+          profileName: picked?.name ?? initial?.browserProfile?.profileName,
+        };
+      }
       const name = resolveShopName(form.name);
       const workspace = await window.desktop.saveShop({
         ...form,
@@ -1695,6 +1786,7 @@ export function ShopEditor({
         account,
         password: douyinSms ? '' : form.password,
         platform: chosenPlatform,
+        browserProfile,
         ...(chosenPlatform === 'douyin' ? { loginMode: douyinSms ? 'sms' : 'password' } : {}),
       });
       setForm((f) => ({ ...f, password: '' }));
@@ -1803,33 +1895,86 @@ export function ShopEditor({
                   />
                 </label>
               )}
+              <label>
+                连接方式
+                <select
+                  value={browserMode}
+                  onChange={(e) =>
+                    setBrowserMode(e.target.value === 'bitbrowser' ? 'bitbrowser' : 'extension')
+                  }
+                >
+                  <option value="bitbrowser">比特浏览器（默认 · 免扩展 CDP 直连）</option>
+                  <option value="extension">系统浏览器（扩展兼容模式）</option>
+                </select>
+              </label>
+              {browserMode === 'bitbrowser' ? (
+                <div className="shop-form-row">
+                  <span className="shop-form-label">比特窗口</span>
+                  <div className="shop-bit-field">
+                    <div className="shop-bit-picker">
+                      <select
+                        aria-label="绑定比特浏览器窗口"
+                        value={bitProfileId}
+                        onChange={(e) => setBitProfileId(e.target.value)}
+                      >
+                        <option value="">
+                          {bitLoading ? '正在读取本机比特浏览器窗口…' : '请选择比特浏览器窗口'}
+                        </option>
+                        {bitProfileId && !bitProfiles.some((p) => p.id === bitProfileId) ? (
+                          <option value={bitProfileId}>
+                            {`已绑定窗口 ${initial?.browserProfile?.profileSeq ? `#${initial.browserProfile.profileSeq} ` : ''}${initial?.browserProfile?.profileName || bitProfileId}`}
+                          </option>
+                        ) : null}
+                        {bitProfiles.map((p) => (
+                          <option key={p.id} value={p.id} disabled={!p.cdpSupported}>
+                            {`#${p.seq} · ${p.name || '未命名'}（${p.coreProduct} ${p.coreVersion}${p.cdpSupported ? '' : ' · 不支持 CDP'}）`}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        className="button shop-bit-refresh"
+                        disabled={bitLoading || busy}
+                        onClick={() => void loadBitProfiles()}
+                      >
+                        {bitLoading ? '读取中…' : '刷新窗口'}
+                      </button>
+                    </div>
+                    <span className="shop-field-hint">
+                      {bitNotice || '仅支持 Chrome 内核窗口，执行时自动免扩展直连'}
+                    </span>
+                  </div>
+                </div>
+              ) : null}
             </fieldset>
-            {accountHint || !initial ? (
-              <p className="quiet-note" id="account-format">
-                {accountHint || meta.accountHint}
-              </p>
-            ) : null}
-            {initial?.mallId && initial?.userId ? (
+            <div className="shop-form-footnotes">
+              {accountHint || !initial ? (
+                <p className="quiet-note" id="account-format">
+                  {accountHint || meta.accountHint}
+                </p>
+              ) : null}
+              {initial?.mallId && initial?.userId ? (
+                <p className="quiet-note">
+                  已绑定后台店铺 {initial.mallId} · 账号 {initial.userId}
+                  ；核对时比较这两个编号，不再看页面文字。更换登录账号后需重新登录核对一次。
+                </p>
+              ) : null}
+              {douyinSms ? (
+                <p className="quiet-note">
+                  同一手机号可以存多家抖店：每家单独一条记录，靠「核对登录」按浏览器当前店铺记住编号；
+                  两家都还没核对过时会先挡住第二条，避免之后互相抢。
+                </p>
+              ) : null}
               <p className="quiet-note">
-                已绑定后台店铺 {initial.mallId} · 账号 {initial.userId}
-                ；核对时比较这两个编号，不再看页面文字。 更换登录账号后需重新登录核对一次。
+                {douyinSms
+                  ? '本机不保存这个账号的密码；登录状态靠浏览器里的抖店后台。'
+                  : encryptionAvailable
+                    ? initial
+                      ? '密码由系统加密保存；留空保留原密码，更换账号需重填。'
+                      : '密码由系统加密保存在本机，列表中不会显示。'
+                    : '系统加密服务不可用，暂时无法保存新密码。'}
               </p>
-            ) : null}
-            {douyinSms ? (
-              <p className="quiet-note">
-                同一手机号可以存多家抖店：每家单独一条记录，靠「核对登录」按浏览器当前店铺记住编号；
-                两家都还没核对过时会先挡住第二条，避免之后互相抢。
-              </p>
-            ) : null}
-            <p className="quiet-note">
-              {douyinSms
-                ? '本机不保存这个账号的密码；登录状态靠浏览器里的抖店后台。'
-                : encryptionAvailable
-                  ? initial
-                    ? '密码由系统加密保存；留空保留原密码，更换账号需重填。'
-                    : '密码由系统加密保存在本机，列表中不会显示。'
-                  : '系统加密服务不可用，暂时无法保存新密码。'}
-            </p>
+            </div>
           </div>
           <footer className="modal-foot">
             <span />
@@ -1881,6 +2026,46 @@ export function ShopEditor({
     </>
   );
 }
+type ShopRuleDraft = {
+  priceMode: ShopListingPriceMode;
+  priceValue: string;
+  priceEnding: ShopListingPriceEnding;
+  mainImageOrder: ShopMainImageOrder;
+  skuCodePrefix: string;
+  titlePrefix: string;
+  titleSuffix: string;
+};
+
+const EMPTY_SHOP_RULE_DRAFT: ShopRuleDraft = {
+  priceMode: 'none',
+  priceValue: '',
+  priceEnding: 'none',
+  mainImageOrder: 'keep',
+  skuCodePrefix: '',
+  titlePrefix: '',
+  titleSuffix: '',
+};
+
+function draftToRule(draft?: ShopRuleDraft): ShopListingRule | undefined {
+  if (!draft) return undefined;
+  return normalizeShopListingRule({
+    priceMode: draft.priceMode,
+    ...(draft.priceMode !== 'none' && draft.priceValue.trim() !== ''
+      ? { priceValue: Number(draft.priceValue) }
+      : {}),
+    priceEnding: draft.priceEnding,
+    mainImageOrder: draft.mainImageOrder,
+    skuCodePrefix: draft.skuCodePrefix,
+    titlePrefix: draft.titlePrefix,
+    titleSuffix: draft.titleSuffix,
+  });
+}
+
+export type ShopPickerSelection = {
+  shopId: string;
+  listingRule?: ShopListingRule | null;
+};
+
 export function ShopPicker({
   shops,
   count,
@@ -1892,41 +2077,149 @@ export function ShopPicker({
   shops: Shop[];
   count: number;
   onClose: () => void;
-  onPrepared: (id: string) => Promise<void>;
+  onPrepared: (selections: ShopPickerSelection[]) => Promise<void>;
   encryptionAvailable: boolean;
   onShopSaved: (id: string) => Promise<void>;
 }) {
-  const [chosen, setChosen] = useState('');
+  const [chosenIds, setChosenIds] = useState<string[]>([]);
+  const [diffEnabled, setDiffEnabled] = useState(false);
+  const [activeRuleShopId, setActiveRuleShopId] = useState('');
+  const [ruleDrafts, setRuleDrafts] = useState<Record<string, ShopRuleDraft>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [adding, setAdding] = useState(false);
-  const chosenMeta = platformMeta(shops.find((shop) => shop.id === chosen)?.platform);
+
+  const selectedShops = chosenIds
+    .map((id) => shops.find((s) => s.id === id))
+    .filter((s): s is Shop => Boolean(s));
+  const isMultiShop = selectedShops.length >= 2;
+  const effectiveActiveShopId = selectedShops.some((s) => s.id === activeRuleShopId)
+    ? activeRuleShopId
+    : selectedShops[0]?.id || '';
+  const activeDraft = ruleDrafts[effectiveActiveShopId] || EMPTY_SHOP_RULE_DRAFT;
+
+  const extensionShopCount = selectedShops.filter(
+    (s) => s.browserProfile?.provider !== 'bitbrowser',
+  ).length;
+  const duplicateBitProfile = (() => {
+    const seen = new Set<string>();
+    for (const s of selectedShops) {
+      if (s.browserProfile?.provider === 'bitbrowser' && s.browserProfile.profileId) {
+        if (seen.has(s.browserProfile.profileId)) return true;
+        seen.add(s.browserProfile.profileId);
+      }
+    }
+    return false;
+  })();
+  const hasChannelConflict = isMultiShop && (extensionShopCount >= 2 || duplicateBitProfile);
+
+  const invalidSelected = selectedShops.find((s) => {
+    const m = platformMeta(s.platform);
+    return !m.enabled || !m.draftPublishing;
+  });
+
+  const toggleShop = (shopId: string) => {
+    setChosenIds((prev) => {
+      const exists = prev.includes(shopId);
+      const next = exists ? prev.filter((id) => id !== shopId) : [...prev, shopId];
+      if (!exists && next.length === 2) {
+        setActiveRuleShopId(shopId);
+      }
+      return next;
+    });
+  };
+
+  const updateActiveDraft = (patch: Partial<ShopRuleDraft>) => {
+    if (!effectiveActiveShopId) return;
+    setRuleDrafts((prev) => ({
+      ...prev,
+      [effectiveActiveShopId]: {
+        ...(prev[effectiveActiveShopId] || EMPTY_SHOP_RULE_DRAFT),
+        ...patch,
+      },
+    }));
+  };
+
+  const applyAutoDifferentiate = () => {
+    const orders: ShopMainImageOrder[] = ['keep', 'rotate', 'shuffle_rest', 'shuffle_all'];
+    const nextDrafts: Record<string, ShopRuleDraft> = { ...ruleDrafts };
+    selectedShops.forEach((shop, idx) => {
+      if (idx === 0) {
+        nextDrafts[shop.id] = { ...EMPTY_SHOP_RULE_DRAFT };
+      } else {
+        const pickedOrder = orders[idx % orders.length];
+        nextDrafts[shop.id] = {
+          priceMode: 'none',
+          priceValue: '',
+          priceEnding: 'none',
+          mainImageOrder: pickedOrder === 'keep' ? 'rotate' : pickedOrder,
+          skuCodePrefix: `S${idx + 1}-`,
+          titlePrefix: '',
+          titleSuffix: '',
+        };
+      }
+    });
+    setRuleDrafts(nextDrafts);
+    setDiffEnabled(true);
+    if (selectedShops[1]) setActiveRuleShopId(selectedShops[1].id);
+  };
+
+  let activePricePreview = '';
+  let activeRuleError = '';
+  try {
+    const normalizedRule = draftToRule(activeDraft);
+    if (
+      normalizedRule &&
+      ((normalizedRule.priceMode && normalizedRule.priceMode !== 'none') ||
+        (normalizedRule.priceEnding && normalizedRule.priceEnding !== 'none'))
+    ) {
+      activePricePreview = `调价示例：原价 ¥199 → 铺货价 ¥${adjustPriceByRule('199', normalizedRule)}`;
+    }
+  } catch (e) {
+    activeRuleError = (e as Error).message;
+  }
+
   return (
     <>
       <Modal
         title="选择目标店铺"
-        subtitle={`已保存 ${count} 件商品，请选择目标店铺。`}
+        subtitle={`已选 ${count} 件商品，可单选 1 家或多选多家店铺并发上新。`}
         onClose={onClose}
         busy={busy || adding}
         footer={
           <>
             <span className="footer-note">
-              {chosen && (!chosenMeta.enabled || !chosenMeta.draftPublishing)
-                ? !chosenMeta.enabled
-                  ? `${chosenMeta.label}暂未开放`
-                  : chosenMeta.draftPendingMessage
-                : '在已连接浏览器中填写，保存到后台草稿箱'}
+              {invalidSelected
+                ? !platformMeta(invalidSelected.platform).enabled
+                  ? `${platformMeta(invalidSelected.platform).label}暂未开放`
+                  : platformMeta(invalidSelected.platform).draftPendingMessage
+                : hasChannelConflict
+                  ? '多店并发需各自绑定独立比特窗口，不能共用扩展或同一窗口'
+                  : isMultiShop
+                    ? `将并发向 ${selectedShops.length} 家店铺填写并保存草稿${diffEnabled ? '（已启用差异化防重）' : ''}`
+                    : '默认通过已绑定的比特浏览器窗口填写并保存到后台草稿箱'}
             </span>
             <button
               className="button primary"
               disabled={
-                !chosen || busy || adding || !chosenMeta.enabled || !chosenMeta.draftPublishing
+                !selectedShops.length ||
+                busy ||
+                adding ||
+                Boolean(invalidSelected) ||
+                hasChannelConflict
               }
               onClick={async () => {
                 setBusy(true);
                 setError('');
                 try {
-                  await onPrepared(chosen);
+                  const selections: ShopPickerSelection[] = selectedShops.map((shop) => {
+                    if (!isMultiShop || !diffEnabled) {
+                      return { shopId: shop.id, listingRule: null };
+                    }
+                    const rule = draftToRule(ruleDrafts[shop.id]) ?? null;
+                    return { shopId: shop.id, listingRule: rule };
+                  });
+                  await onPrepared(selections);
                 } catch (e) {
                   setError((e as Error).message);
                 } finally {
@@ -1934,19 +2227,27 @@ export function ShopPicker({
                 }
               }}
             >
-              {busy ? '启动中…' : '开始填写并保存草稿'}
+              {busy
+                ? '启动中…'
+                : isMultiShop
+                  ? `并发启动 ${selectedShops.length} 家店铺并保存草稿`
+                  : '开始填写并保存草稿'}
             </button>
           </>
         }
       >
-        <div className="modal-body">
+        <div className="modal-body shop-picker-body">
           {error ? (
             <div className="error-message" role="alert">
               {error}
             </div>
           ) : null}
           <div className="picker-heading">
-            <span>{shops.length ? `已保存 ${shops.length} 家店铺` : '还没有保存店铺'}</span>
+            <span>
+              {shops.length
+                ? `已保存 ${shops.length} 家店铺${selectedShops.length ? ` · 已勾选 ${selectedShops.length} 家` : ''}`
+                : '还没有保存店铺'}
+            </span>
             <button className="text-button" disabled={busy} onClick={() => setAdding(true)}>
               <Plus size={16} />
               添加店铺
@@ -1960,6 +2261,8 @@ export function ShopPicker({
                 const platformGlyph =
                   platformId === 'pdd' ? '拼' : platformId === 'taobao' ? '淘' : '抖';
                 const boundId = shop.douyinShopId || (shop.mallId ? String(shop.mallId) : '');
+                const checked = chosenIds.includes(shop.id);
+                const disabledShop = busy || !shopMeta.enabled || !shopMeta.draftPublishing;
                 const statusTone = !shopMeta.enabled
                   ? 'neutral'
                   : shopMeta.draftPublishing
@@ -1968,24 +2271,26 @@ export function ShopPicker({
                 const statusText = !shopMeta.enabled
                   ? '暂未开放'
                   : shopMeta.draftPublishing
-                    ? shopCanLoginWithoutPassword(platformId, shop.account, shop.loginMode)
-                      ? '短信登录可用'
-                      : '可立即执行'
+                    ? shop.browserProfile?.provider === 'bitbrowser'
+                      ? `比特 #${shop.browserProfile.profileSeq ?? ''}`
+                      : shopCanLoginWithoutPassword(platformId, shop.account, shop.loginMode)
+                        ? '短信登录可用'
+                        : '扩展兼容'
                     : '仅登录与核对';
                 return (
                   <label
-                    className={`shop-option ${chosen === shop.id ? 'selected' : ''} ${
+                    className={`shop-option ${checked ? 'selected' : ''} ${
                       !shopMeta.enabled || !shopMeta.draftPublishing ? 'disabled' : ''
                     }`}
                     key={shop.id}
                   >
                     <input
-                      type="radio"
+                      type="checkbox"
                       name="target-shop"
                       value={shop.id}
-                      checked={chosen === shop.id}
-                      disabled={busy || !shopMeta.enabled || !shopMeta.draftPublishing}
-                      onChange={() => setChosen(shop.id)}
+                      checked={checked}
+                      disabled={disabledShop}
+                      onChange={() => toggleShop(shop.id)}
                     />
                     <span className={`platform-icon platform-${platformId}`} aria-hidden="true">
                       {platformGlyph}
@@ -2022,14 +2327,203 @@ export function ShopPicker({
               点击“添加店铺”保存账号（抖店手机号用短信验证码，不用密码），完成后会回到这里并选中新店铺。
             </p>
           )}
+          {hasChannelConflict ? (
+            <div className="error-message" role="alert">
+              {duplicateBitProfile
+                ? '所选多家店铺绑定了同一个比特窗口，并发上新前请为每家店铺分配独立的比特 Chrome 窗口。'
+                : '检测到 2 家以上所选店铺使用「系统浏览器（扩展兼容模式）」，并发上新请先在店铺管理绑定独立的比特浏览器窗口。'}
+            </div>
+          ) : null}
+          {isMultiShop ? (
+            <section className="picker-diff-card" aria-label="多店同时上新差异化设置">
+              <div className="picker-diff-head">
+                <label className="picker-diff-toggle">
+                  <input
+                    type="checkbox"
+                    checked={diffEnabled}
+                    onChange={(e) => setDiffEnabled(e.target.checked)}
+                  />
+                  <div>
+                    <strong>多店同时上新 · 差异化调价与防同质化（可选）</strong>
+                    <span>
+                      已选 {selectedShops.length}{' '}
+                      家店铺，可按店差异化改价、轮换首图与加前缀，避免同款判重
+                    </span>
+                  </div>
+                </label>
+                <button
+                  type="button"
+                  className="button picker-diff-auto-btn"
+                  disabled={busy}
+                  onClick={applyAutoDifferentiate}
+                >
+                  一键防重
+                </button>
+              </div>
+              {diffEnabled ? (
+                <div className="picker-diff-body">
+                  <div
+                    className="picker-diff-tabs"
+                    role="tablist"
+                    aria-label="按店铺配置差异化规则"
+                  >
+                    {selectedShops.map((shop, idx) => {
+                      const isActive = shop.id === effectiveActiveShopId;
+                      let summary = '';
+                      try {
+                        summary = describeShopListingRule(draftToRule(ruleDrafts[shop.id]));
+                      } catch {
+                        summary = '配置待修正';
+                      }
+                      return (
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={isActive}
+                          key={shop.id}
+                          className={`picker-diff-tab ${isActive ? 'active' : ''}`}
+                          onClick={() => setActiveRuleShopId(shop.id)}
+                        >
+                          <span className="picker-diff-tab-title">
+                            {idx + 1}. {shop.name}
+                          </span>
+                          <span className={`picker-diff-tab-tag ${summary ? 'has-rule' : ''}`}>
+                            {summary ? '已设规则' : '原资料'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="shop-rule-grid picker-diff-grid">
+                    <div className="shop-rule-row shop-rule-row-2">
+                      <label>
+                        <span>价格调整</span>
+                        <select
+                          value={activeDraft.priceMode}
+                          onChange={(e) =>
+                            updateActiveDraft({
+                              priceMode: e.target.value as ShopListingPriceMode,
+                            })
+                          }
+                        >
+                          <option value="none">不调价（按原资料）</option>
+                          <option value="percent">按比例涨跌（%）</option>
+                          <option value="fixed">固定加减金额（元）</option>
+                        </select>
+                      </label>
+                      <label>
+                        <span>
+                          {activeDraft.priceMode === 'percent'
+                            ? '涨跌幅度（%，可填负数）'
+                            : activeDraft.priceMode === 'fixed'
+                              ? '加减金额（元，可填负数）'
+                              : '调价值'}
+                        </span>
+                        <input
+                          type="number"
+                          step="0.01"
+                          disabled={activeDraft.priceMode === 'none'}
+                          value={activeDraft.priceValue}
+                          placeholder={
+                            activeDraft.priceMode === 'percent'
+                              ? '如 10 表示 +10%'
+                              : '如 15 表示 +15元'
+                          }
+                          onChange={(e) => updateActiveDraft({ priceValue: e.target.value })}
+                        />
+                      </label>
+                    </div>
+                    <div className="shop-rule-row shop-rule-row-2">
+                      <label>
+                        <span>价格尾数规则</span>
+                        <select
+                          value={activeDraft.priceEnding}
+                          onChange={(e) =>
+                            updateActiveDraft({
+                              priceEnding: e.target.value as ShopListingPriceEnding,
+                            })
+                          }
+                        >
+                          <option value="none">不处理尾数</option>
+                          <option value="int">保留整元（四舍五入）</option>
+                          <option value=".9">统一 .9 尾数</option>
+                          <option value=".8">统一 .8 尾数</option>
+                          <option value=".99">统一 .99 尾数</option>
+                        </select>
+                      </label>
+                      <label>
+                        <span>主图防同质化顺序</span>
+                        <select
+                          value={activeDraft.mainImageOrder}
+                          onChange={(e) =>
+                            updateActiveDraft({
+                              mainImageOrder: e.target.value as ShopMainImageOrder,
+                            })
+                          }
+                        >
+                          <option value="keep">保持原图顺序</option>
+                          <option value="rotate">按店铺轮换首图</option>
+                          <option value="shuffle_rest">保留首图，副图重排</option>
+                          <option value="shuffle_all">全部主图按店重排</option>
+                        </select>
+                      </label>
+                    </div>
+                    <div className="shop-rule-row shop-rule-row-3">
+                      <label>
+                        <span>SKU 编码前缀</span>
+                        <input
+                          maxLength={20}
+                          value={activeDraft.skuCodePrefix}
+                          placeholder="如 S2-"
+                          onChange={(e) => updateActiveDraft({ skuCodePrefix: e.target.value })}
+                        />
+                      </label>
+                      <label>
+                        <span>标题前缀</span>
+                        <input
+                          maxLength={16}
+                          value={activeDraft.titlePrefix}
+                          placeholder="如 【热销】"
+                          onChange={(e) => updateActiveDraft({ titlePrefix: e.target.value })}
+                        />
+                      </label>
+                      <label>
+                        <span>标题后缀</span>
+                        <input
+                          maxLength={16}
+                          value={activeDraft.titleSuffix}
+                          placeholder="如 现货"
+                          onChange={(e) => updateActiveDraft({ titleSuffix: e.target.value })}
+                        />
+                      </label>
+                    </div>
+                    <div className="picker-diff-foot">
+                      <p className={`shop-rule-note ${activeRuleError ? 'is-error' : ''}`}>
+                        {activeRuleError ||
+                          activePricePreview ||
+                          '仅对本次多店上新快照生效，绝不修改商品库原资料；标题超长时自动截断正文。'}
+                      </p>
+                      <button
+                        type="button"
+                        className="text-button"
+                        onClick={() => updateActiveDraft({ ...EMPTY_SHOP_RULE_DRAFT })}
+                      >
+                        重置本店
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+            </section>
+          ) : null}
           <div className="connection-note">
             <AlertCircle size={16} />
             <p>
-              使用已连接 Kimi
-              扩展的浏览器。已有正确登录状态时直接继续；需要切店时使用保存的账号密码，验证码需人工完成。
+              默认通过各店铺绑定的比特浏览器 Chrome
+              窗口免扩展直连，勾选多家店铺可一键并发上新；已有正确登录状态时直接继续。
             </p>
           </div>
-          {chosen && chosenMeta.enabled && chosenMeta.draftPublishing ? (
+          {selectedShops.length && !invalidSelected ? (
             <section className="preflight-note">
               <strong>所选店铺执行前还需核验</strong>
               <ul>
@@ -2051,7 +2545,7 @@ export function ShopPicker({
           onClose={() => setAdding(false)}
           onSaved={async (id) => {
             await onShopSaved(id);
-            setChosen(id);
+            setChosenIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
           }}
         />
       ) : null}

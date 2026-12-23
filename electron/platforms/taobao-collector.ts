@@ -599,7 +599,7 @@ export class TaobaoCollector {
   }
   private async login(shop: Shop) {
     this.guard();
-    await this.bridge.connect();
+    await this.bridge.connect(shop.browserProfile);
     this.guard();
     await new TaobaoLogin(
       this.bridge,

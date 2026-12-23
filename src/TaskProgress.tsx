@@ -85,12 +85,17 @@ export function TaskProgress({
   const elapsed =
     task?.runElapsedMs ?? (task?.startedAt ? Math.max(0, now - Date.parse(task.startedAt)) : 0);
   const canAct = task && !globallyActive && task.status !== 'succeeded';
+  const uniqueShopNames = [...new Set(batch.tasks.map((t) => t.shopName).filter(Boolean))];
+  const isMultiShopBatch = uniqueShopNames.length > 1;
+  const modalSubtitle = isMultiShopBatch
+    ? `多店并发（${uniqueShopNames.length} 家店铺）· 已保存 ${batch.completed} / ${batch.tasks.length} 件草稿`
+    : `${batch.tasks[0]?.shopName || '目标店铺'} · 已保存 ${batch.completed} / ${batch.tasks.length} 件草稿`;
   return (
     <>
       <Modal
         title="商品执行进度"
         className="execution-modal"
-        subtitle={`${batch.tasks[0]?.shopName || '目标店铺'} · 已保存 ${batch.completed} / ${batch.tasks.length} 件草稿`}
+        subtitle={modalSubtitle}
         onClose={onClose}
         footer={
           <>
@@ -187,7 +192,11 @@ export function TaskProgress({
                       </span>
                       <span className="execution-product-body">
                         <strong>{item.title}</strong>
-                        <small>{taskStatusLabel(item)}</small>
+                        <small>
+                          {isMultiShopBatch
+                            ? `${item.shopName} · ${taskStatusLabel(item)}`
+                            : taskStatusLabel(item)}
+                        </small>
                       </span>
                     </button>
                   </li>
@@ -204,6 +213,9 @@ export function TaskProgress({
                   >
                     {taskStatusLabel(task)}
                   </span>
+                  {isMultiShopBatch ? (
+                    <span className="status neutral">{task.shopName}</span>
+                  ) : null}
                   <span className="execution-duration">
                     {task.startedAt ? `本次用时 ${(elapsed / 1000).toFixed(1)} 秒` : '尚未开始'}
                   </span>

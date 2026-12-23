@@ -511,7 +511,7 @@ export class PddAdapter {
     shop: Shop,
     editUrls: string | string[] = [],
   ): Promise<{ label: string; value: string }[]> {
-    await this.bridge.connect();
+    await this.bridge.connect(shop.browserProfile);
     // 桥接的 evaluate 不带 tabId，读模板只能在本标签页里跳转；先记下运营原本停在哪一页，
     // 读完导回去——否则他正在编辑的商品会被顶走，没保存的改动就丢了。
     const openedWith = await this.bridge.eval<string>('location.href').catch(() => '');
@@ -629,7 +629,7 @@ export class PddAdapter {
         start = performance.now();
       onEvent({ name: '连接浏览器并打开后台', startedAt, status: 'running' });
       try {
-        await this.bridge.connect();
+        await this.bridge.connect(shop.browserProfile);
         onEvent({
           name: '连接浏览器并打开后台',
           startedAt,
@@ -719,13 +719,13 @@ export class PddAdapter {
     }
     await this.timed(t, reuseTab ? '复用已连接浏览器' : '连接浏览器并打开后台', async () => {
       // Subsequent products in this batch use the same tab; still check the shop below.
-      if (reuseTab || t.goodsId) {
+      if ((reuseTab || t.goodsId) && this.bridge.sameProfile(shop.browserProfile)) {
         try {
           if ((await this.bridge.eval<string>('location.origin')) === 'https://mms.pinduoduo.com')
             return;
         } catch {}
       }
-      await this.bridge.connect();
+      await this.bridge.connect(shop.browserProfile);
     });
     await this.timed(t, '登录与核对店铺', async () => await this.login(shop, t, loginCheckOnly));
     if (t.executionMode === 'pdd_api') {

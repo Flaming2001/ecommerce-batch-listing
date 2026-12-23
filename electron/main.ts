@@ -28,7 +28,12 @@ import { pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { Store } from './store';
 import type { ImportFailure } from './importer';
-import { prepareTasks, TaskRunner } from './task-runner';
+import {
+  clampMaxConcurrentShops,
+  DEFAULT_MAX_CONCURRENT_SHOPS,
+  prepareTasks,
+  TaskRunner,
+} from './task-runner';
 import { parseWorkbook, saveImage } from './importer';
 import { pickShop } from './shop-pick';
 import { PlatformRegistry } from './platforms/registry';
@@ -47,7 +52,12 @@ import {
 import { sanitizeProducts, saveCollectedProduct } from './product-service';
 import { ShopService } from './shop-service';
 import { AgentService } from './agent-service';
+import { AiImageConfigService } from './ai-image-config';
+import { AiImageService } from './ai-image-service';
+import { testProviderConnection } from './ai-image-providers';
+import { ModelClient } from './model-client';
 import { BridgeSetup, ensureBrowserReady, stageBridgeRuntime } from './bridge-setup';
+import { BitBrowserClient } from './bitbrowser-client';
 import { exportBrowserExtension } from './browser-installation';
 import { exportProductFiles, productWorkbookTemplate } from './workbook-export';
 import { ShopCollector } from './shop-collector';
@@ -62,7 +72,11 @@ import { prepareAutomaticInstall, acknowledgeAutomaticInstall } from './auto-ins
 import { isTaobaoProduct } from '../src/domain';
 import type {
   AgentConfigInput,
+  AiImageCommitRequest,
+  AiImageGenerateSlotRequest,
+  AiImagePlanRequest,
   Asset,
+  ImageProviderPresetInput,
   Product,
   Shop,
   ShopInput,
@@ -399,13 +413,28 @@ else {
         resource(),
       );
       const bridgeSetup = new BridgeSetup(bridgeRoot);
-      const requireBrowser = async (platform: unknown = DEFAULT_PLATFORM) => {
+      const requireBrowser = async (platform: unknown = DEFAULT_PLATFORM, shop?: Shop) => {
+        if (shop?.browserProfile?.provider === 'bitbrowser') {
+          const health = await new BitBrowserClient(shop.browserProfile.apiUrl).check();
+          if (!health.available) {
+            throw new Error(
+              `比特浏览器连接未就绪：${health.message}。请先启动本机比特浏览器客户端后重试`,
+            );
+          }
+          return;
+        }
         const meta = requireEnabledPlatform(platform);
         const status = await ensureBrowserReady(bridgeSetup, () => shell.openExternal(meta.portal));
         if (status.state !== 'ready')
           throw new Error(
             `浏览器连接未就绪：${status.message}。请打开“浏览器连接”查看安装教程并重新检测`,
           );
+      };
+      const shopForTasks = (ids: unknown): Shop | undefined => {
+        const task = store
+          .all<Task>('tasks')
+          .find((t) => Array.isArray(ids) && t.id === (ids as string[])[0]);
+        return task ? store.all<Shop>('shops').find((s) => s.id === task.shopId) : undefined;
       };
       const platformForTasks = (ids: unknown) => {
         const task = store
@@ -427,6 +456,12 @@ else {
       /** 资料上记的店铺 → 店铺记录；解析规则见 pickShop（支持店铺 ID，名称归一化，同名报歧义）。 */
       const productShop = (product: Product): Shop =>
         pickShop(store.all<Shop>('shops'), product.expectedShop);
+      const readMaxConcurrentShops = (): number => {
+        const saved = store.setting<{ maxConcurrentShops?: number }>('concurrency');
+        return clampMaxConcurrentShops(
+          saved?.value?.maxConcurrentShops ?? DEFAULT_MAX_CONCURRENT_SHOPS,
+        );
+      };
       runner = new TaskRunner(
         store,
         app.getPath('userData'),
@@ -454,6 +489,7 @@ else {
               ]),
             () => !runner.isStopping,
           ),
+        readMaxConcurrentShops,
       );
       runner.recover();
       agent = new AgentService(
@@ -466,6 +502,26 @@ else {
         (t, s, name) => platforms.forShop(s).recoverPage(t, s, name),
       );
       agent.recover();
+      const decryptSettingSecret = async (secret: string) =>
+        (await safeStorage.decryptStringAsync(Buffer.from(secret, 'base64'))).result;
+      const aiImageConfig = new AiImageConfigService(store, timedEncryption, decryptSettingSecret);
+      const aiImageService = new AiImageService(store, aiImageConfig, assetsDir, {
+        getTextPlanner: () => {
+          const row = store.setting<{ baseUrl?: string; model?: string }>('agent');
+          if (!row?.value?.baseUrl || !row?.value?.model || !row.secret) return undefined;
+          return {
+            async complete(messages, tools, signal) {
+              const apiKey = await decryptSettingSecret(row.secret);
+              const client = new ModelClient({
+                baseUrl: row.value.baseUrl!,
+                model: row.value.model!,
+                apiKey,
+              });
+              return client.complete(messages, tools, signal);
+            },
+          };
+        },
+      });
       updater = new AppUpdater(
         app.getVersion(),
         path.join(app.getPath('userData'), 'updates'),
@@ -723,7 +779,7 @@ else {
           session = { bound, bridge, api, categories: new DouyinCategoryService(bridge) };
           douyinCategorySessions.set(shop.id, session);
         }
-        await session.bridge.connect();
+        await session.bridge.connect(shop.browserProfile);
         await session.api.verifyBoundShop(shop);
         return { shop, ...session };
       };
@@ -771,7 +827,10 @@ else {
           const shop = store.all<Shop>('shops').find((current) => current.id === id);
           if (!shop || normalizePlatform(shop.platform) !== 'douyin')
             throw Error('真店只读校验目前只接已保存的抖店店铺');
-          return runLiveReadCheck({ douyinShopId: shop.douyinShopId });
+          return runLiveReadCheck({
+            douyinShopId: shop.douyinShopId,
+            browserProfile: shop.browserProfile,
+          });
         },
         true,
       );
@@ -784,7 +843,10 @@ else {
           const shop = store.all<Shop>('shops').find((current) => current.id === id);
           if (!shop || normalizePlatform(shop.platform) !== 'douyin')
             throw Error('串店反向验证目前只接已保存的抖店店铺');
-          return runIdentityGuardCheck({ douyinShopId: shop.douyinShopId });
+          return runIdentityGuardCheck({
+            douyinShopId: shop.douyinShopId,
+            browserProfile: shop.browserProfile,
+          });
         },
         true,
       );
@@ -1183,6 +1245,26 @@ else {
           }),
         true,
       );
+      handler('bitbrowser:list', async (rawApiUrl?: unknown) => {
+        const apiUrl =
+          typeof rawApiUrl === 'string' && rawApiUrl.trim() ? rawApiUrl.trim() : undefined;
+        try {
+          const client = new BitBrowserClient(apiUrl);
+          const health = await client.check();
+          if (!health.available) {
+            return { ...health, profiles: [] };
+          }
+          const profiles = await client.listProfiles();
+          return { ...health, profiles };
+        } catch (error) {
+          return {
+            available: false,
+            message: (error as Error).message || '比特浏览器不可用',
+            apiUrl: apiUrl || 'http://127.0.0.1:54345',
+            profiles: [],
+          };
+        }
+      });
       handler(
         'shops:save',
         async (raw: ShopInput) => {
@@ -1221,7 +1303,7 @@ else {
           const shop = productShop(product);
           const read = platforms.forShop(shop).installTemplates;
           if (!read) throw new Error('当前平台不支持到店安装模板');
-          await requireBrowser(shop.platform);
+          await requireBrowser(shop.platform, shop);
           // 模板是店铺级的，随便哪个编辑页的下拉都一样；但换电脑时可能一条草稿都还没有，
           // 所以这里给一串候选地址：本商品最近 → 同店其它商品最近两件。全都失败由适配器给出可执行的提示。
           const drafts = store
@@ -1278,7 +1360,7 @@ else {
           requireEnabledPlatform(shop.platform);
           if (input.mode === 'check' && lastLoginShopId !== shop.id)
             throw new Error('请先开始该店铺的重新登录');
-          await requireBrowser(shop.platform);
+          await requireBrowser(shop.platform, shop);
           guardAgent();
           if (runner.isActive) throw new Error('请先停止商品任务，再切换登录账号');
           // Recheck after connection detection, then reserve the browser before login work.
@@ -1365,17 +1447,51 @@ else {
         },
         true,
       );
+      handler('concurrency:get', () => ({
+        maxConcurrentShops: readMaxConcurrentShops(),
+        activeShopIds: runner.activeShopIds,
+      }));
+      handler(
+        'concurrency:set',
+        (rawValue: unknown) => {
+          const maxConcurrentShops = clampMaxConcurrentShops(rawValue);
+          store.saveSetting('concurrency', { maxConcurrentShops }, '');
+          return {
+            maxConcurrentShops,
+            activeShopIds: runner.activeShopIds,
+          };
+        },
+        true,
+      );
       handler(
         'tasks:prepare',
-        (input: { shopId: string; productIds: string[] }) =>
+        (input: {
+          shopId: string;
+          productIds: string[];
+          listingRule?: Shop['listingRule'] | null;
+        }) =>
           measureLocal('选择店铺并建立任务', async () => {
             guardAgent();
-            if (runner.isActive) throw new Error('已连接浏览器正在执行，请等待当前任务结束');
-            await requireBrowser(
-              store.all<Shop>('shops').find((s) => s.id === input?.shopId)?.platform,
-            );
+            const targetShop = store.all<Shop>('shops').find((s) => s.id === input?.shopId);
+            if (targetShop && runner.isShopBusy(targetShop.id, targetShop)) {
+              throw new Error(
+                targetShop.browserProfile?.provider === 'bitbrowser'
+                  ? `店铺「${targetShop.name}」正在执行，请等待该店铺当前批次结束`
+                  : '已连接浏览器正在执行，请等待当前任务结束',
+              );
+            }
+            if (!targetShop && runner.isActive) {
+              throw new Error('已连接浏览器正在执行，请等待当前任务结束');
+            }
+            await requireBrowser(targetShop?.platform, targetShop);
             guardAgent();
-            if (runner.isActive) throw new Error('已连接浏览器正在执行，请等待当前任务结束');
+            if (targetShop && runner.isShopBusy(targetShop.id, targetShop)) {
+              throw new Error(
+                targetShop.browserProfile?.provider === 'bitbrowser'
+                  ? `店铺「${targetShop.name}」正在执行，请等待该店铺当前批次结束`
+                  : '已连接浏览器正在执行，请等待当前任务结束',
+              );
+            }
             const taskIds = prepareTasks(store, input);
             return { workspace: workspace(), taskIds };
           }),
@@ -1385,7 +1501,21 @@ else {
         'tasks:run',
         async (ids: string[]) => {
           guardAgent();
-          await requireBrowser(platformForTasks(ids));
+          const allTasks = store.all<Task>('tasks');
+          const allShops = store.all<Shop>('shops');
+          const seenShops = new Set<string>();
+          if (Array.isArray(ids) && ids.length) {
+            for (const id of ids) {
+              const task = allTasks.find((t) => t.id === id);
+              const shop = task ? allShops.find((s) => s.id === task.shopId) : undefined;
+              const key = shop?.id || `__platform:${task?.platform || 'pdd'}`;
+              if (seenShops.has(key)) continue;
+              seenShops.add(key);
+              await requireBrowser(task?.platform ?? shop?.platform, shop);
+            }
+          } else {
+            await requireBrowser(platformForTasks(ids), shopForTasks(ids));
+          }
           guardAgent();
           runner.start(ids);
           return workspace();
@@ -1396,7 +1526,7 @@ else {
         'tasks:resume',
         async (id: string) => {
           guardAgent();
-          await requireBrowser(platformForTasks([id]));
+          await requireBrowser(platformForTasks([id]), shopForTasks([id]));
           guardAgent();
           runner.start([id]);
           return workspace();
@@ -1407,7 +1537,7 @@ else {
         'tasks:restart',
         async (id: string) => {
           guardAgent();
-          await requireBrowser(platformForTasks([id]));
+          await requireBrowser(platformForTasks([id]), shopForTasks([id]));
           guardAgent();
           runner.start([id], true);
           return workspace();
@@ -1434,8 +1564,8 @@ else {
       );
       handler(
         'tasks:stop',
-        () => {
-          runner.stop();
+        (shopId?: unknown) => {
+          runner.stop(typeof shopId === 'string' && shopId.trim() ? shopId.trim() : undefined);
           return workspace();
         },
         true,
@@ -1461,6 +1591,81 @@ else {
       handler('agent:config', () => agent.config());
       handler('agent:save', (input: AgentConfigInput) => agent.save(input), true);
       handler('agent:test', (input: AgentConfigInput) => agent.test(input));
+      handler('aiImage:configGet', () => aiImageConfig.getSettings());
+      handler(
+        'aiImage:configSave',
+        (input: ImageProviderPresetInput) => aiImageConfig.savePreset(input),
+        true,
+      );
+      handler(
+        'aiImage:configDelete',
+        (id: string) => aiImageConfig.deletePreset(String(id || '')),
+        true,
+      );
+      handler(
+        'aiImage:configSetActive',
+        (id: string) => aiImageConfig.setActive(String(id || '')),
+        true,
+      );
+      handler('aiImage:configTest', async (input: ImageProviderPresetInput) => {
+        const creds = await aiImageConfig.resolveCredentials(input?.id, input);
+        return testProviderConnection({
+          protocol: creds.protocol,
+          baseUrl: creds.baseUrl,
+          model: creds.model,
+          apiKey: creds.apiKey,
+        });
+      });
+      handler('aiImage:pickRefImages', async () => {
+        const selected = await dialog.showOpenDialog(window!, {
+          title: '选择产品实拍参考图（最多 5 张）',
+          properties: ['openFile', 'multiSelections'],
+          filters: [{ name: '商品图片', extensions: ['png', 'jpg', 'jpeg'] }],
+        });
+        if (selected.canceled || !selected.filePaths.length) return null;
+        return aiImageService.importImageFiles(selected.filePaths.slice(0, 5));
+      });
+      handler('aiImage:importRefPaths', async (paths: unknown) => {
+        if (!Array.isArray(paths) || !paths.every((p) => typeof p === 'string')) {
+          throw new Error('请选择有效的图片文件');
+        }
+        return aiImageService.importImageFiles(paths.slice(0, 5));
+      });
+      handler('aiImage:pickLocalResult', async () => {
+        const selected = await dialog.showOpenDialog(window!, {
+          title: '选择要混排的本地商品图片',
+          properties: ['openFile'],
+          filters: [{ name: '商品图片', extensions: ['png', 'jpg', 'jpeg'] }],
+        });
+        if (selected.canceled || !selected.filePaths.length) return null;
+        const assets = await aiImageService.importImageFiles([selected.filePaths[0]]);
+        return assets[0] || null;
+      });
+      handler(
+        'aiImage:generateTitles',
+        (input: { platforms: any; productDescription: string; currentTitle?: string }) =>
+          aiImageService.generateTitles({
+            platforms: Array.isArray(input?.platforms)
+              ? input.platforms.map((p: unknown) => normalizePlatform(p))
+              : ['pdd'],
+            productDescription: String(input?.productDescription || ''),
+            currentTitle: typeof input?.currentTitle === 'string' ? input.currentTitle : undefined,
+          }),
+      );
+      handler('aiImage:planSlots', (input: AiImagePlanRequest) => aiImageService.planSlots(input));
+      handler('aiImage:generateSlot', (input: AiImageGenerateSlotRequest) =>
+        aiImageService.generateSlot(input),
+      );
+      handler(
+        'aiImage:commitProduct',
+        (input: AiImageCommitRequest) => {
+          const { product, issues } = aiImageService.commitProduct(input);
+          const ws = workspace();
+          if (window && !window.isDestroyed()) window.webContents.send('workspace:changed', ws);
+          return { workspace: ws, product, issues };
+        },
+        true,
+      );
       handler('agent:diagnose', async (input: { id: string; includePage: boolean }) => {
         if (!input || typeof input.id !== 'string' || typeof input.includePage !== 'boolean')
           throw new Error('诊断参数不正确');
@@ -1757,12 +1962,24 @@ else {
         prepareAndRunDrafts: ({ shopId, productIds }) =>
           enqueueSerial(async () => {
             guardAgent();
-            if (runner.isActive) throw new Error('已连接浏览器正在执行，请等待当前任务结束');
             const shop = store.all<Shop>('shops').find((s) => s.id === shopId);
             if (!shop) throw new Error(`未找到目标店铺：${shopId}`);
-            await requireBrowser(shop.platform);
+            if (runner.isShopBusy(shop.id, shop)) {
+              throw new Error(
+                shop.browserProfile?.provider === 'bitbrowser'
+                  ? `店铺「${shop.name}」正在执行，请等待该店铺当前批次结束`
+                  : '已连接浏览器正在执行，请等待当前任务结束',
+              );
+            }
+            await requireBrowser(shop.platform, shop);
             guardAgent();
-            if (runner.isActive) throw new Error('已连接浏览器正在执行，请等待当前任务结束');
+            if (runner.isShopBusy(shop.id, shop)) {
+              throw new Error(
+                shop.browserProfile?.provider === 'bitbrowser'
+                  ? `店铺「${shop.name}」正在执行，请等待该店铺当前批次结束`
+                  : '已连接浏览器正在执行，请等待当前任务结束',
+              );
+            }
             const taskIds = prepareTasks(store, { shopId, productIds });
             runner.start(taskIds);
             emitWorkspaceChanged();
@@ -1882,6 +2099,21 @@ else {
             runner.stop();
             emitWorkspaceChanged();
           }),
+        aiImage: {
+          getConfig: () => aiImageConfig.getSettings(),
+          importRefPaths: (paths) => aiImageService.importImageFiles(paths),
+          generateTitles: (input) => aiImageService.generateTitles(input),
+          planSlots: (input) => aiImageService.planSlots(input),
+          generateSlot: (input) => aiImageService.generateSlot(input),
+          generateBatch: (input) => aiImageService.generateBatch(input),
+          previewAsset: (assetId) => aiImageService.previewAsset(assetId),
+          assetFilePath: (assetId) => aiImageService.assetFilePath(assetId),
+          commitProduct: (input) => {
+            const res = aiImageService.commitProduct(input);
+            emitWorkspaceChanged();
+            return res;
+          },
+        },
       });
       await mcpServer.init();
       handler('mcp:status', () => mcpServer.status());

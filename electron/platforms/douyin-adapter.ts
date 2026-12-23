@@ -137,10 +137,11 @@ export class DouyinAdapter implements PlatformAdapter {
     }
   }
 
-  private async open(reuseTab = false): Promise<BrowserBridge> {
-    if (this.bridge && reuseTab) return this.bridge;
+  private async open(reuseTab = false, shop?: Shop): Promise<BrowserBridge> {
+    if (this.bridge && reuseTab && this.bridge.sameProfile(shop?.browserProfile))
+      return this.bridge;
     const bridge = new BrowserBridge(DY.home, [DY.create, DY.list]);
-    await bridge.connect();
+    await bridge.connect(shop?.browserProfile);
     this.bridge = bridge;
     return bridge;
   }
@@ -160,7 +161,7 @@ export class DouyinAdapter implements PlatformAdapter {
         '这个抖店任务没有 douyin_api 执行模式，无法确定保存方式；请重新建立任务',
         'confirm_shop',
       );
-    const bridge = await this.open(reuseTab);
+    const bridge = await this.open(reuseTab, shop);
     const p = task.productSnapshot;
     this.trace(
       'execute ' +
@@ -304,7 +305,7 @@ export class DouyinAdapter implements PlatformAdapter {
       startedAt,
       status: 'running',
     });
-    const bridge = await this.open(false);
+    const bridge = await this.open(false, shop);
     if (mode === 'relogin') {
       await bridge.navigate(DY.home);
       const facts = await this.loginFacts(bridge);
@@ -1179,7 +1180,7 @@ export class DouyinAdapter implements PlatformAdapter {
   /* --------------------------------------------------------- 巡检与恢复 */
 
   async inspectDiagnosis(task: Task, shop: Shop): Promise<PageFacts> {
-    const bridge = await this.open(true);
+    const bridge = await this.open(true, shop);
     const facts = await this.facts(bridge).catch(() => null);
     if (!facts)
       return { available: false, reason: '页面读不到', capturedAt: new Date().toISOString() };
@@ -1205,7 +1206,7 @@ export class DouyinAdapter implements PlatformAdapter {
   }
 
   async recoverPage(task: Task, shop: Shop, action: PageRecovery): Promise<RecoveryResult> {
-    const bridge = await this.open(true);
+    const bridge = await this.open(true, shop);
     if (action === 'wait_form_ready') {
       const ok = Boolean(
         await this.waitFor(bridge, DY_STEP1_READY, 20000, '表单没等到').catch(() => false),

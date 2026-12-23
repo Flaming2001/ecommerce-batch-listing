@@ -93,7 +93,7 @@ export class TaobaoAdapter {
         start = performance.now();
       onEvent({ name: '连接浏览器并打开千牛后台', startedAt, status: 'running' });
       try {
-        await this.bridge.connect();
+        await this.bridge.connect(shop.browserProfile);
         onEvent({
           name: '连接浏览器并打开千牛后台',
           startedAt,
@@ -179,13 +179,13 @@ export class TaobaoAdapter {
         );
     }
     await this.timed(t, reuseTab ? '复用已连接浏览器' : '连接浏览器并打开千牛后台', async () => {
-      if (reuseTab) {
+      if (reuseTab && this.bridge.sameProfile(shop.browserProfile)) {
         try {
           const host = await this.bridge.eval<string>('location.hostname');
           if (typeof host === 'string' && /(^|\.)(taobao|tmall)\.com$/.test(host)) return;
         } catch {}
       }
-      await this.bridge.connect();
+      await this.bridge.connect(shop.browserProfile);
     });
     await this.timed(t, '登录与核对店铺', async () => {
       await new TaobaoLogin(

@@ -11,8 +11,14 @@ import {
   Plug,
   RefreshCw,
   SlidersHorizontal,
+  Sparkles,
 } from 'lucide-react';
-import type { BrowserConnectionStatus, McpStatus, UpdateState } from './types';
+import type {
+  BitBrowserListResult,
+  BrowserConnectionStatus,
+  McpStatus,
+  UpdateState,
+} from './types';
 import { EnvCheckCard } from './EnvCheck';
 
 const BROWSER_TEXT: Record<BrowserConnectionStatus['state'], string> = {
@@ -24,6 +30,7 @@ const BROWSER_TEXT: Record<BrowserConnectionStatus['state'], string> = {
 };
 
 type Props = {
+  bitStatus?: BitBrowserListResult | null;
   browserStatus: BrowserConnectionStatus | null;
   checkingBrowser: boolean;
   version: string;
@@ -32,12 +39,14 @@ type Props = {
   onCheckBrowser: () => void;
   onBrowserSetup: () => void;
   onAgentSettings: () => void;
+  onAiImageSettings?: () => void;
   onUpdates: () => void;
   onOpenSandbox: () => void;
   onDataFolder: () => void;
 };
 
 export function Settings({
+  bitStatus,
   browserStatus,
   checkingBrowser,
   version,
@@ -46,6 +55,7 @@ export function Settings({
   onCheckBrowser,
   onBrowserSetup,
   onAgentSettings,
+  onAiImageSettings,
   onUpdates,
   onOpenSandbox,
   onDataFolder,
@@ -58,6 +68,8 @@ export function Settings({
   const [mcpCopied, setMcpCopied] = useState(false);
   const [promptCopied, setPromptCopied] = useState(false);
   const [mcpShowConfig, setMcpShowConfig] = useState(false);
+  const [maxConcurrentShops, setMaxConcurrentShops] = useState<number>(3);
+  const [concurrencySaving, setConcurrencySaving] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
   const promptTimerRef = useRef<number | null>(null);
 
@@ -69,12 +81,31 @@ export function Settings({
         if (alive && res) setMcp(res);
       })
       .catch(() => {});
+    window.desktop
+      ?.concurrencyGet?.()
+      .then((res) => {
+        if (alive && typeof res?.maxConcurrentShops === 'number') {
+          setMaxConcurrentShops(res.maxConcurrentShops);
+        }
+      })
+      .catch(() => {});
     return () => {
       alive = false;
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
       if (promptTimerRef.current !== null) window.clearTimeout(promptTimerRef.current);
     };
   }, []);
+
+  const updateConcurrency = async (next: number) => {
+    if (!window.desktop?.concurrencySet || concurrencySaving) return;
+    setConcurrencySaving(true);
+    try {
+      const saved = await window.desktop.concurrencySet(next);
+      setMaxConcurrentShops(saved.maxConcurrentShops);
+    } finally {
+      setConcurrencySaving(false);
+    }
+  };
 
   const toggleMcp = async () => {
     if (!window.desktop?.mcpUpdate || mcpBusy) return;
@@ -154,10 +185,13 @@ export function Settings({
       /* ignore clipboard error */
     }
   };
+  const bitReady = !!bitStatus?.available;
+  const bitChromeCount = (bitStatus?.profiles || []).filter((p) => p.cdpSupported).length;
+  const bitTotalCount = bitStatus?.profiles?.length || 0;
   const browserText = checkingBrowser
     ? '正在检测…'
     : !browserStatus
-      ? '还没检测过浏览器连接'
+      ? '还没检测过浏览器扩展连接'
       : BROWSER_TEXT[state!];
   const updateText =
     updateState?.status === 'available' && updateState.release
@@ -187,27 +221,37 @@ export function Settings({
               <span className="settings-icon" aria-hidden="true">
                 <span
                   className={`breath ${
-                    checkingBrowser ? 'wait' : ready ? 'on' : state ? 'warn' : 'off'
+                    checkingBrowser ? 'wait' : bitReady ? 'on' : bitStatus ? 'warn' : 'off'
                   }`}
                 />
               </span>
               <div className="settings-copy">
                 <div className="settings-title-line">
-                  <h3>浏览器连接</h3>
+                  <h3>比特浏览器直连（默认）</h3>
                   <span
                     className={`settings-badge ${
-                      checkingBrowser ? 'info' : ready ? 'ok' : state ? 'warn' : 'neutral'
+                      checkingBrowser ? 'info' : bitReady ? 'ok' : bitStatus ? 'warn' : 'neutral'
                     }`}
                   >
-                    {checkingBrowser ? '检测中' : ready ? '已连接' : state ? '未就绪' : '未检测'}
+                    {checkingBrowser
+                      ? '检测中'
+                      : bitReady
+                        ? `已连接 · ${bitChromeCount} 个 Chrome 窗口`
+                        : bitStatus
+                          ? '未启动'
+                          : '未检测'}
                   </span>
                 </div>
-                <p className={ready ? '' : 'quiet-note'}>{browserText}</p>
-                {browserStatus?.serviceVersion || browserStatus?.extensionVersion ? (
-                  <p className="settings-meta-mono">
-                    本机服务 {browserStatus?.serviceVersion || '未知'} · 插件{' '}
-                    {browserStatus?.extensionVersion || '未知'}
-                  </p>
+                <p className={bitReady ? '' : 'quiet-note'}>
+                  {checkingBrowser
+                    ? '正在检测本机比特浏览器接口…'
+                    : bitReady
+                      ? `免装浏览器扩展，支持多店物理隔离与后台静默并发上新（共读取 ${bitTotalCount} 个窗口，其中 ${bitChromeCount} 个支持 CDP）`
+                      : bitStatus?.message ||
+                        '请先启动本机比特浏览器客户端，再在「店铺管理」绑定各店铺对应的 Chrome 窗口'}
+                </p>
+                {bitStatus?.apiUrl ? (
+                  <p className="settings-meta-mono">本机接口 {bitStatus.apiUrl} · CDP 免扩展通道</p>
                 ) : null}
               </div>
               <div className="settings-actions">
@@ -220,6 +264,40 @@ export function Settings({
                   <RefreshCw size={15} strokeWidth={1.75} aria-hidden="true" />
                   {checkingBrowser ? '检测中…' : '重新检测'}
                 </button>
+              </div>
+            </div>
+
+            <div className="settings-row">
+              <span className="settings-icon" aria-hidden="true">
+                <span
+                  className={`breath ${
+                    checkingBrowser ? 'wait' : ready ? 'on' : state ? 'warn' : 'off'
+                  }`}
+                />
+              </span>
+              <div className="settings-copy">
+                <div className="settings-title-line">
+                  <h3>系统浏览器扩展（兼容模式）</h3>
+                  <span
+                    className={`settings-badge ${
+                      checkingBrowser ? 'info' : ready ? 'ok' : state ? 'neutral' : 'neutral'
+                    }`}
+                  >
+                    {checkingBrowser ? '检测中' : ready ? '已连接' : '可选备用'}
+                  </span>
+                </div>
+                <p className="quiet-note">
+                  仅未绑定比特窗口的老店铺使用；如全部店铺已使用比特浏览器，无需安装扩展。
+                  {!ready && state ? `（${browserText}）` : ''}
+                </p>
+                {browserStatus?.serviceVersion || browserStatus?.extensionVersion ? (
+                  <p className="settings-meta-mono">
+                    本机服务 {browserStatus?.serviceVersion || '未知'} · 插件{' '}
+                    {browserStatus?.extensionVersion || '未知'}
+                  </p>
+                ) : null}
+              </div>
+              <div className="settings-actions">
                 <button className="button" onClick={onBrowserSetup} type="button">
                   <Globe size={15} strokeWidth={1.75} aria-hidden="true" />
                   连接教程
@@ -350,6 +428,36 @@ export function Settings({
 
             <div className="settings-row">
               <span className="settings-icon" aria-hidden="true">
+                <SlidersHorizontal size={16} strokeWidth={1.75} />
+              </span>
+              <div className="settings-copy">
+                <div className="settings-title-line">
+                  <h3>多店并发上新上限</h3>
+                  <span className="settings-badge ok">同时 {maxConcurrentShops} 家店</span>
+                </div>
+                <p className="quiet-note">
+                  仅对已绑定独立比特浏览器窗口的店铺生效：不同店铺后台静默并行，同一店铺内部仍严格串行防风控。16G
+                  内存建议 3～5 家，32G 内存可开至 8～10 家。
+                </p>
+              </div>
+              <div className="settings-actions">
+                <select
+                  aria-label="最大并发店铺数"
+                  value={maxConcurrentShops}
+                  disabled={concurrencySaving}
+                  onChange={(e) => void updateConcurrency(Number(e.target.value))}
+                >
+                  {[1, 2, 3, 4, 5, 6, 8, 10].map((n) => (
+                    <option key={n} value={n}>
+                      最多 {n} 家并发
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="settings-row">
+              <span className="settings-icon" aria-hidden="true">
                 <FlaskConical size={16} strokeWidth={1.75} />
               </span>
               <div className="settings-copy">
@@ -388,6 +496,27 @@ export function Settings({
                 </button>
               </div>
             </div>
+
+            {onAiImageSettings ? (
+              <div className="settings-row">
+                <span className="settings-icon" aria-hidden="true">
+                  <Sparkles size={16} strokeWidth={1.75} />
+                </span>
+                <div className="settings-copy">
+                  <div className="settings-title-line">
+                    <h3>AI 生图平台</h3>
+                  </div>
+                  <p className="quiet-note">
+                    配置 OpenAI 兼容、Gemini / Nano Banana、火山即梦、通义万相等生图渠道与密钥
+                  </p>
+                </div>
+                <div className="settings-actions">
+                  <button className="button" onClick={onAiImageSettings} type="button">
+                    配置生图平台
+                  </button>
+                </div>
+              </div>
+            ) : null}
 
             <div className="settings-row">
               <span className="settings-icon" aria-hidden="true">
@@ -467,12 +596,13 @@ export function Settings({
               <div className="settings-copy">
                 <div className="settings-title-line">
                   <h3>电商批量上架助手</h3>
-                  <span className="settings-license-tag">PolyForm Noncommercial 1.0.0</span>
+                  <span className="settings-license-tag">Apache-2.0</span>
                 </div>
                 <p className="quiet-note">
-                  本机运行，资料不出电脑 · 源码公开，个人开店和企业经营均须事先取得书面商业授权；
-                  如需「AI 生成平台对应的主图和详情页图片 + MCP
-                  自动上新全流程」等商业增值定制（单独收费），均可通过项目仓库 Issue 联系。
+                  本机运行，资料不出电脑 · 基于 Apache-2.0
+                  开源协议，个人与企业均可免费商用及自行适配类目；二次分发须保留协议与 NOTICE
+                  注明原项目出处。如需代做特定类目 / 店铺适配（收费服务），可通过项目仓库或 README
+                  联系方式沟通。
                 </p>
               </div>
               <div className="settings-actions">
