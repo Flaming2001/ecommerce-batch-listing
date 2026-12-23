@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://xxm222.github.io/ecommerce-batch-listing/">官网</a> · <a href="#核心能力">核心能力</a> · <a href="#平台与功能">平台模板</a> · <a href="#第一次保存草稿">上手指南</a> · <a href="#集成与开发">MCP 与开发</a> · <a href="#开源许可与类目适配服务">免费商用与类目适配</a> · <a href="https://github.com/XXm222/shop-pulse">姐妹项目 ShopPulse ↗</a>
+  <a href="https://xxm222.github.io/ecommerce-batch-listing/">官网</a> · <a href="#核心能力">核心能力</a> · <a href="#平台与功能">平台模板</a> · <a href="#第一次保存草稿">上手指南</a> · <a href="#集成与开发">MCP 与开发</a> · <a href="#请作者喝杯咖啡">请喝咖啡</a> · <a href="#开源许可与类目适配服务">免费商用与类目适配</a> · <a href="https://github.com/XXm222/shop-pulse">姐妹项目 ShopPulse ↗</a>
 </p>
 
 **电商批量上架助手**支持拼多多、淘宝 / 天猫和抖店。原 Pro 商业版与标准版现已**全面合并至本仓库**，基于 **Apache-2.0 协议开源并免费商用**：内置原生 **AI 生图工作台**、**比特浏览器免扩展多店并发（1–10 店）**、**多店差异化一键防重**、**在售采集与跨平台复制**，以及 **23 个全链路 MCP 工具**。**所有自动化任务均只保存到草稿箱，正式发布由你在商家后台确认。**
@@ -159,6 +159,16 @@ pnpm build
 ```
 
 </details>
+
+## 请作者喝杯咖啡
+
+如果 **电商批量上架助手** 帮你的店铺省下了大量做图、整理规格和逐店铺货的时间，欢迎点个 **Star ⭐**，也可以请作者喝杯咖啡，支持项目持续维护与适配更多平台和类目：
+
+<p align="center">
+  <img src="docs/assets/alipay-coffee.jpg" width="210" alt="支付宝赞赏码 · 请作者喝杯咖啡">
+  <br>
+  <sub>打开支付宝扫一扫，请作者喝杯咖啡 ☕（完全自愿，感谢支持！）</sub>
+</p>
 
 ## 开源许可与类目适配服务
 
