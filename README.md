@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://xxm222.github.io/ecommerce-batch-listing/">官网</a> · <a href="#核心能力">核心能力</a> · <a href="#平台与功能">平台模板</a> · <a href="#第一次保存草稿">上手指南</a> · <a href="#集成与开发">MCP 与开发</a> · <a href="#开源许可与类目适配服务">免费商用与类目适配</a>
+  <a href="https://xxm222.github.io/ecommerce-batch-listing/">官网</a> · <a href="#核心能力">核心能力</a> · <a href="#平台与功能">平台模板</a> · <a href="#第一次保存草稿">上手指南</a> · <a href="#集成与开发">MCP 与开发</a> · <a href="#开源许可与类目适配服务">免费商用与类目适配</a> · <a href="https://github.com/XXm222/shop-pulse">姐妹项目 ShopPulse ↗</a>
 </p>
 
 **电商批量上架助手**支持拼多多、淘宝 / 天猫和抖店。原 Pro 商业版与标准版现已**全面合并至本仓库**，基于 **Apache-2.0 协议开源并免费商用**：内置原生 **AI 生图工作台**、**比特浏览器免扩展多店并发（1–10 店）**、**多店差异化一键防重**、**在售采集与跨平台复制**，以及 **23 个全链路 MCP 工具**。**所有自动化任务均只保存到草稿箱，正式发布由你在商家后台确认。**
@@ -26,6 +26,11 @@
 </p>
 
 <p align="center"><sub>遵循 <a href="LICENSE">Apache-2.0</a> 开源协议 · <strong>商用免费</strong>（原 Pro 功能已全部合并至 <code>main</code> 分支，可从源码构建体验） · <strong>二次分发须在 <a href="NOTICE">NOTICE</a> 中写明本项目出处</strong> · 特定类目代适配按服务收费</sub></p>
+
+> [!TIP]
+> **同系列开源项目推荐 · [ShopPulse（多平台电商经营监控 + 客服聊天自动质检）](https://github.com/XXm222/shop-pulse)**
+>
+> 批量上架只是第一步，铺完货后的日常盯盘与客服复盘可以用 **[ShopPulse](https://github.com/XXm222/shop-pulse)**：已适配拼多多、淘宝/天猫、抖店、京东，内置本地指纹浏览器多店定时采集器、客服聊天自动质检与只读 MCP，纯 SQLite + Docker 开箱即用，**MIT 开源免费商用**，欢迎 Star 支持！
 
 <picture>
   <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/preview-still.webp">
@@ -173,5 +178,9 @@ pnpm build
   <sub>任选一个二维码，用微信扫码，备注「上架助手 · 类目适配」</sub><br>
   <a href="mailto:suhmyh@foxmail.com">suhmyh@foxmail.com</a> · <a href="https://xxm222.github.io/ecommerce-batch-listing/#contact">咨询类目适配服务</a>
 </p>
+
+## 同系列开源项目
+
+- **[ShopPulse](https://github.com/XXm222/shop-pulse)**（MIT 开源免费）：多平台电商经营监控与客服质检平台，已适配拼多多、淘宝 / 天猫、抖店、京东，含本地指纹浏览器多店定时采集器、客服聊天自动质检与只读 MCP，纯 SQLite + Docker 开箱即用。
 
 第三方依赖与浏览器组件适用各自许可。详见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。
