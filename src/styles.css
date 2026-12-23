@@ -8173,6 +8173,83 @@ button.collection-thumbnail:hover {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 
+.settings-support-row {
+  align-items: center;
+}
+
+.settings-coffee-thumb {
+  display: block;
+  width: 104px;
+  padding: 4px;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  background: #ffffff;
+  cursor: zoom-in;
+  transition:
+    transform 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.settings-coffee-thumb:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.1);
+}
+
+.settings-coffee-thumb img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: calc(var(--radius) - 3px);
+}
+
+.settings-qr-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(15, 23, 42, 0.56);
+  backdrop-filter: blur(3px);
+}
+
+.settings-qr-dialog {
+  width: min(360px, 100%);
+  padding: 18px;
+  border-radius: var(--radius-lg, 14px);
+  background: #ffffff;
+  border: 1px solid var(--rule);
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.28);
+  display: grid;
+  gap: 14px;
+}
+
+.settings-qr-dialog-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.settings-qr-dialog-head strong {
+  display: block;
+  font-size: 15px;
+  color: var(--ink);
+}
+
+.settings-qr-dialog-head p {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+}
+
+.settings-qr-dialog-img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: var(--radius);
+  border: 1px solid var(--rule);
+}
+
 /* ==========================================================================
    运行环境自检弹窗美化：顶部结论横幅 + 统一清单卡片 + 清晰语义层次
    ========================================================================== */

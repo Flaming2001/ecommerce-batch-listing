@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Check,
+  Coffee,
   Copy,
   Download,
   ExternalLink,
@@ -12,7 +13,9 @@ import {
   RefreshCw,
   SlidersHorizontal,
   Sparkles,
+  X,
 } from 'lucide-react';
+import alipayCoffeeQr from './assets/alipay-coffee.jpg';
 import type {
   BitBrowserListResult,
   BrowserConnectionStatus,
@@ -68,6 +71,7 @@ export function Settings({
   const [mcpCopied, setMcpCopied] = useState(false);
   const [promptCopied, setPromptCopied] = useState(false);
   const [mcpShowConfig, setMcpShowConfig] = useState(false);
+  const [coffeeQrOpen, setCoffeeQrOpen] = useState(false);
   const [maxConcurrentShops, setMaxConcurrentShops] = useState<number>(3);
   const [concurrencySaving, setConcurrencySaving] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
@@ -543,7 +547,7 @@ export function Settings({
         </div>
 
         <div className="settings-section">
-          <h2 className="settings-section-title">版本与关于</h2>
+          <h2 className="settings-section-title">关于与支持</h2>
           <article className="settings-card settings-group-card">
             <div className="settings-row">
               <span className="settings-icon" aria-hidden="true">
@@ -617,9 +621,70 @@ export function Settings({
                 </button>
               </div>
             </div>
+
+            <div className="settings-row settings-support-row">
+              <span className="settings-icon" aria-hidden="true">
+                <Coffee size={16} strokeWidth={1.75} />
+              </span>
+              <div className="settings-copy">
+                <div className="settings-title-line">
+                  <h3>请作者喝杯咖啡</h3>
+                  <span className="settings-badge neutral">自愿赞赏</span>
+                </div>
+                <p className="quiet-note">
+                  如果本工具帮你省下了做图、整理规格和逐店铺货的时间，欢迎去 GitHub 点个
+                  Star，也可以打开支付宝扫一扫请作者喝杯咖啡，支持项目持续维护与适配更多平台和类目。
+                </p>
+                <p className="settings-meta-mono">点击右侧赞赏码可查看大图 · 感谢支持</p>
+              </div>
+              <div className="settings-actions">
+                <button
+                  className="settings-coffee-thumb"
+                  onClick={() => setCoffeeQrOpen(true)}
+                  type="button"
+                  aria-label="放大查看支付宝赞赏码"
+                  title="点击放大查看支付宝赞赏码"
+                >
+                  <img src={alipayCoffeeQr} alt="支付宝赞赏码 · 请作者喝杯咖啡" />
+                </button>
+              </div>
+            </div>
           </article>
         </div>
       </div>
+
+      {coffeeQrOpen ? (
+        <div
+          className="settings-qr-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="支付宝赞赏码"
+          onClick={() => setCoffeeQrOpen(false)}
+        >
+          <div className="settings-qr-dialog" onClick={(e) => e.stopPropagation()}>
+            <div className="settings-qr-dialog-head">
+              <div>
+                <strong>请作者喝杯咖啡</strong>
+                <p className="quiet-note">打开支付宝扫一扫（完全自愿，感谢支持开源维护）</p>
+              </div>
+              <button
+                className="button"
+                type="button"
+                onClick={() => setCoffeeQrOpen(false)}
+                aria-label="关闭赞赏码"
+              >
+                <X size={15} strokeWidth={1.75} aria-hidden="true" />
+                关闭
+              </button>
+            </div>
+            <img
+              className="settings-qr-dialog-img"
+              src={alipayCoffeeQr}
+              alt="支付宝赞赏码 · 请作者喝杯咖啡"
+            />
+          </div>
+        </div>
+      ) : null}
     </section>
   );
 }

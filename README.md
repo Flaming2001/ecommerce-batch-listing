@@ -16,16 +16,16 @@
 **电商批量上架助手**支持拼多多、淘宝 / 天猫和抖店。原 Pro 商业版与标准版现已**全面合并至本仓库**，基于 **Apache-2.0 协议开源并免费商用**：内置原生 **AI 生图工作台**、**比特浏览器免扩展多店并发（1–10 店）**、**多店差异化一键防重**、**在售采集与跨平台复制**，以及 **23 个全链路 MCP 工具**。**所有自动化任务均只保存到草稿箱，正式发布由你在商家后台确认。**
 
 <p align="center">
-  <a href="https://github.com/XXm222/ecommerce-batch-listing/releases/download/v0.1.71/GoodsWorkspace-0.1.71-win-x64.exe"><img src="docs/assets/download-windows.svg" alt="下载 Windows x64 安装包" width="152"></a>
+  <a href="https://github.com/XXm222/ecommerce-batch-listing/releases/download/v0.2.0/GoodsWorkspace-0.2.0-win-x64.exe"><img src="docs/assets/download-windows.svg" alt="下载 Windows x64 安装包" width="152"></a>
   &nbsp;
-  <a href="https://github.com/XXm222/ecommerce-batch-listing/releases/download/v0.1.71/GoodsWorkspace-0.1.71-mac-arm64.dmg"><img src="docs/assets/download-macos.svg" alt="下载 macOS Apple 芯片安装包" width="152"></a>
+  <a href="https://github.com/XXm222/ecommerce-batch-listing/releases/download/v0.2.0/GoodsWorkspace-0.2.0-mac-arm64.dmg"><img src="docs/assets/download-macos.svg" alt="下载 macOS Apple 芯片安装包" width="152"></a>
 </p>
 
 <p align="center">
-  最新安装包 <a href="https://github.com/XXm222/ecommerce-batch-listing/releases/tag/v0.1.71">v0.1.71</a> · <a href="https://github.com/XXm222/ecommerce-batch-listing/releases/download/v0.1.71/SHA256SUMS.txt">SHA-256 校验值</a> · <a href="CHANGELOG.md">更新记录</a>
+  最新正式版 <a href="https://github.com/XXm222/ecommerce-batch-listing/releases/tag/v0.2.0">v0.2.0</a> · <a href="https://github.com/XXm222/ecommerce-batch-listing/releases/download/v0.2.0/SHA256SUMS.txt">SHA-256 校验值</a> · <a href="CHANGELOG.md">更新记录</a>
 </p>
 
-<p align="center"><sub>遵循 <a href="LICENSE">Apache-2.0</a> 开源协议 · <strong>商用免费</strong>（原 Pro 功能已全部合并至 <code>main</code> 分支，可从源码构建体验） · <strong>二次分发须在 <a href="NOTICE">NOTICE</a> 中写明本项目出处</strong> · 特定类目代适配按服务收费</sub></p>
+<p align="center"><sub>遵循 <a href="LICENSE">Apache-2.0</a> 开源协议 · <strong>商用免费</strong>（v0.2.0 已内置全部原 Pro 能力） · <strong>二次分发须在 <a href="NOTICE">NOTICE</a> 中写明本项目出处</strong> · 特定类目代适配按服务收费</sub></p>
 
 > [!TIP]
 > **同系列开源项目推荐 · [ShopPulse（多平台电商经营监控 + 客服聊天自动质检）](https://github.com/XXm222/shop-pulse)**
@@ -109,7 +109,7 @@
 
 ## 第一次保存草稿
 
-安装前可在[发布页](https://github.com/XXm222/ecommerce-batch-listing/releases/latest)核对文件名与校验值。当前 Windows x64 安装包未签名，macOS 安装包适用于 Apple 芯片，已通过 Developer ID 正式签名和 Apple 公证，并附加公证票据。
+安装前可在[发布页](https://github.com/XXm222/ecommerce-batch-listing/releases/latest)核对文件名与校验值。当前 Windows x64 安装包未签名，macOS 安装包适用于 Apple 芯片（临时签名，首次打开可在「系统设置 → 隐私与安全性」放行）。
 
 1. **准备商品。** 可通过「商品资料 → 模板下载」准备 Excel，或在「AI 生图」直接上传实拍参考图生成套图，或从「店铺商品采集」复用自家在售商品。
 2. **导入并检查。** 点击「上传 Excel」或「选择文件夹」。核对主图顺序、规格图、价格和库存，点击「保存商品资料」。这一步只写入本机 SQLite 资料库。
