@@ -12,6 +12,11 @@ const {
   parsePddShippingSeconds,
   assertApiMatrix,
   apiSkuMatches,
+  parseSpecModule,
+  matchSpecModuleProperty,
+  pickSpecModuleValue,
+  resolveSpecParent,
+  apiSpecModuleMatches,
   PddApiDraft,
 } = require('../dist-electron/electron/platforms/pdd-api-draft.js');
 
@@ -1038,4 +1043,408 @@ test('汽配大灯总成：支持父子级联多选属性（适用汽车品牌 -
   const ccc = props.find((x) => x.template_pid === 706678);
   assert.equal(ccc.vid, 0);
   assert.equal(ccc.value, '2025001109000917');
+});
+
+test('spec_module 解析、标准值消歧与普通规格重名消歧', () => {
+  assert.equal(parseSpecModule({ spec_module: {} }), null);
+  assert.throws(
+    () => parseSpecModule({ spec_module: { fixture: true } }, '999'),
+    (err) => err.code === 'unsupported_category_spec' && /999/.test(err.message),
+  );
+
+  const tpl = {
+    spec_module: {
+      id: 72761,
+      properties: [
+        {
+          id: 469133,
+          pid: 232,
+          ref_pid: 843,
+          spec_id: 8640,
+          name_alias: '颜色分类',
+          upload_pic: true,
+          values: [
+            { vid: 59502, value: '深灰色', spec_id: 12762278, group: { id: 2, name: '灰色系' } },
+          ],
+        },
+        {
+          id: 469134,
+          pid: 233,
+          ref_pid: 841,
+          spec_id: 1226,
+          name_alias: '尺码',
+          upload_pic: false,
+          values: [
+            { vid: 59515, value: 'M', spec_id: 1479, group: { id: 2, name: '中国码' } },
+            { vid: 60195, value: '30', spec_id: 3097, group: { id: 4, name: '欧码' } },
+            { vid: 60200, value: '30', spec_id: 3097, group: { id: 2, name: '中国码' } },
+          ],
+        },
+      ],
+    },
+  };
+  const sm = parseSpecModule(tpl);
+  assert.equal(sm.id, 72761);
+  assert.equal(matchSpecModuleProperty(sm, '颜色分类', ['颜色分类', '尺码']).spec_id, 8640);
+  assert.equal(matchSpecModuleProperty(sm, '颜色', ['颜色', '尺码']).spec_id, 8640);
+  assert.equal(pickSpecModuleValue(sm.properties[0], '深灰色').vid, 59502);
+  assert.equal(pickSpecModuleValue(sm.properties[0], '深灰色 · 权志龙同款'), null);
+  assert.equal(pickSpecModuleValue(sm.properties[1], '30').vid, 60200);
+
+  // 棒球服(26771) 等无 spec_module 类目：颜色/尺寸有重名且均为非推荐项
+  const specNames = [
+    { id: 1226, value: '尺码', is_recommended: true },
+    { id: 27205, value: '颜色', is_recommended: false },
+    { id: 3852, value: '颜色', is_recommended: false },
+    { id: 1215, value: '颜色', is_recommended: false },
+  ];
+  assert.deepEqual(resolveSpecParent(specNames, '尺码', ['颜色', '尺码']), {
+    parentId: 1226,
+    parentName: '尺码',
+  });
+  assert.deepEqual(resolveSpecParent(specNames, '颜色', ['颜色', '尺码']), {
+    parentId: 1215,
+    parentName: '颜色',
+  });
+  assert.deepEqual(resolveSpecParent(specNames, '颜色分类', ['颜色分类', '尺码']), {
+    parentId: 1215,
+    parentName: '颜色',
+  });
+});
+
+test('API 模式原生支持服饰 spec_module（自定义颜色 + 标准尺码 + 规格图 + 读回核对）', async () => {
+  const crypto = require('node:crypto');
+  const zlib = require('node:zlib');
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const makePng = (w, h, shade) => {
+    const crcTable = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+      let c = i;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      crcTable[i] = c >>> 0;
+    }
+    const crc32 = (buf) => {
+      let c = 0xffffffff;
+      for (const b of buf) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8);
+      return (c ^ 0xffffffff) >>> 0;
+    };
+    const chunk = (type, data) => {
+      const head = Buffer.alloc(4);
+      head.writeUInt32BE(data.length, 0);
+      const t = Buffer.from(type, 'ascii');
+      const crcBuf = Buffer.alloc(4);
+      crcBuf.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
+      return Buffer.concat([head, t, data, crcBuf]);
+    };
+    const ihdr = Buffer.alloc(13);
+    ihdr.writeUInt32BE(w, 0);
+    ihdr.writeUInt32BE(h, 4);
+    ihdr[8] = 8; // bit depth
+    ihdr[9] = 0; // grayscale
+    const raw = Buffer.alloc((w + 1) * h, shade);
+    for (let y = 0; y < h; y++) raw[y * (w + 1)] = 0;
+    return Buffer.concat([
+      Buffer.from('89504e470d0a1a0a', 'hex'),
+      chunk('IHDR', ihdr),
+      chunk('IDAT', zlib.deflateSync(raw)),
+      chunk('IEND', Buffer.alloc(0)),
+    ]);
+  };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pdd-spec-module-'));
+  try {
+    const pngMain = makePng(500, 500, 120);
+    const pngSku = makePng(500, 500, 180);
+    const mainId = crypto.createHash('sha256').update(pngMain).digest('hex');
+    const skuId = crypto.createHash('sha256').update(pngSku).digest('hex');
+    fs.mkdirSync(path.join(dir, 'assets'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'assets', mainId), pngMain);
+    fs.writeFileSync(path.join(dir, 'assets', skuId), pngSku);
+
+    const p = {
+      code: 'QT-WEIYI-01',
+      title: '深灰色 400G 重磅连帽卫衣',
+      category: '男装 > 卫衣 > 卫衣',
+      brand: '',
+      material: '',
+      audience: '',
+      foldable: '',
+      reference: '100.00',
+      discount: '',
+      shipping: '48小时发货及揽收',
+      freight: '内地包邮默认模板',
+      services: { sevenDay: '按平台规则', invoice: '否', authenticity: '否' },
+      attributes: [],
+      images: {
+        'main-1.png': {
+          id: mainId,
+          name: 'main-1.png',
+          width: 500,
+          height: 500,
+          bytes: pngMain.length,
+          format: 'png',
+        },
+        'sku-1.png': {
+          id: skuId,
+          name: 'sku-1.png',
+          width: 500,
+          height: 500,
+          bytes: pngSku.length,
+          format: 'png',
+        },
+      },
+      main: ['main-1.png'],
+      detail: [],
+      skus: [
+        {
+          options: [
+            { name: '颜色分类', value: '深灰色 · 权志龙同款' },
+            { name: '尺码', value: 'M' },
+          ],
+          group: '98.00',
+          single: '99.00',
+          stock: '100',
+          code: 'SKU-M',
+          image: 'sku-1.png',
+        },
+        {
+          options: [
+            { name: '颜色分类', value: '深灰色 · 权志龙同款' },
+            { name: '尺码', value: 'L' },
+          ],
+          group: '98.00',
+          single: '99.00',
+          stock: '100',
+          code: 'SKU-L',
+          image: 'sku-1.png',
+        },
+      ],
+    };
+
+    let savedPayload = null;
+    const specByNameCalls = [];
+    const buildTemplate = (saved) => ({
+      id: 53577,
+      max_sku_num: 900,
+      modules: [],
+      spec_module: {
+        id: 72761,
+        properties: [
+          {
+            id: 469133,
+            pid: 232,
+            ref_pid: 843,
+            spec_id: 8640,
+            name_alias: '颜色分类',
+            upload_pic: true,
+            value_unit: '',
+            values: [
+              { vid: 59502, value: '深灰色', spec_id: 12762278, group: { id: 2, name: '灰色系' } },
+            ],
+            goods_properties: saved
+              ? [
+                  {
+                    vid: 0,
+                    v_value: '深灰色 · 权志龙同款',
+                    parent_spec_id: 8640,
+                    spec_id: 99001,
+                    img_url: 'https://img.pddpic.com/sku-1.png',
+                  },
+                ]
+              : [],
+          },
+          {
+            id: 469134,
+            pid: 233,
+            ref_pid: 841,
+            spec_id: 1226,
+            name_alias: '尺码',
+            upload_pic: false,
+            value_unit: '',
+            values: [
+              { vid: 59515, value: 'M', spec_id: 1479, group: { id: 2, name: '中国码' } },
+              { vid: 59521, value: 'L', spec_id: 1227, group: { id: 2, name: '中国码' } },
+            ],
+            goods_properties: saved
+              ? [
+                  { vid: 59515, v_value: 'M', parent_spec_id: 1226, spec_id: 1479 },
+                  { vid: 59521, v_value: 'L', parent_spec_id: 1226, spec_id: 1227 },
+                ]
+              : [],
+          },
+        ],
+      },
+    });
+
+    const bridge = {
+      async eval(code) {
+        if (code.includes('/galerie/business/get_signature')) {
+          const name = code.match(/"name":"([^"]+)"/)[1];
+          return {
+            ok: true,
+            value: { url: 'https://img.pddpic.com/' + name, width: 500, height: 500 },
+          };
+        }
+        const route = code.match(/"route":"([^"]+)"/)[1];
+        if (route === '/vodka/v2/mms/search/categories/v2') {
+          return {
+            ok: true,
+            value: {
+              cat_info_v2_lists: [
+                {
+                  optional: true,
+                  cat_id_1: 239,
+                  cat_name_1: '男装',
+                  cat_id_2: 7294,
+                  cat_name_2: '卫衣',
+                  cat_id_3: 7305,
+                  cat_name_3: '卫衣',
+                },
+              ],
+            },
+          };
+        }
+        if (route === '/glide/v2/mms/edit/commit/create_new') {
+          return { ok: true, value: { goods_id: 777, goods_commit_id: 888 } };
+        }
+        if (route === '/glide/v2/mms/query/commit/detail') {
+          if (!savedPayload) {
+            return {
+              ok: true,
+              value: {
+                goods_id: 777,
+                id: 888,
+                check_status: 0,
+                sku: [],
+                is_refundable: 1,
+                is_folt: 0,
+                groups: [],
+              },
+            };
+          }
+          return {
+            ok: true,
+            value: {
+              goods_id: 777,
+              id: 888,
+              check_status: 0,
+              goods_name: savedPayload.goods_name,
+              out_goods_sn: savedPayload.out_goods_sn,
+              cat_id: savedPayload.cat_id,
+              sku: savedPayload.skus.map((s) => ({ ...s, quantity: 0 })),
+              galleries: savedPayload.gallery,
+              shipment_limit_second: savedPayload.shipment_limit_second,
+              cost_template_id: savedPayload.cost_template_id,
+              market_price: savedPayload.market_price,
+              is_refundable: savedPayload.is_refundable,
+              invoice_status: savedPayload.invoice_status,
+              is_folt: savedPayload.is_folt,
+            },
+          };
+        }
+        if (route === '/draco-ms/mms/template/mall') {
+          return { ok: true, value: buildTemplate(Boolean(savedPayload)) };
+        }
+        if (route === '/glide/v2/mms/query/spec/by/name') {
+          const bodyMatch = code.match(/"body":(\{[^}]+\})/);
+          const body = JSON.parse(bodyMatch[1]);
+          specByNameCalls.push(body);
+          assert.equal(body.parent_id, 8640);
+          assert.equal(body.name, '深灰色 · 权志龙同款');
+          return { ok: true, value: 99001 };
+        }
+        if (route === '/glide/v2/mms/query/rules/limit/new') {
+          return {
+            ok: true,
+            value: {
+              shipment_limit_second: [86400, 172800],
+              is_refundable: [1],
+              must_not_refundable: false,
+              is_must_fake_one_lose_ten: false,
+              must_set_invoice: false,
+              authentic_invoice: false,
+            },
+          };
+        }
+        if (route === '/express_inf/cost_template/get_list')
+          return { ok: true, value: { list: [] } };
+        if (route === '/express_inf/cost_template/get_platform_template') {
+          return {
+            ok: true,
+            value: {
+              list: [
+                { costTemplateId: 303351, costTemplateName: '内地包邮默认模板', enable: true },
+              ],
+            },
+          };
+        }
+        if (route === '/glide/forward/gorse/mms/goods/decoration/commit/save')
+          return { ok: true, value: true };
+        if (route === '/glide/forward/gorse/mms/goods/decoration/commit/query/V2')
+          return { ok: true, value: { floor_list: [] } };
+        if (route === '/glide/mms/goodsCommit/action/edit') {
+          const idx = code.indexOf('"body":');
+          const end = code.indexOf(',"shop":');
+          savedPayload = JSON.parse(code.slice(idx + 7, end));
+          return { ok: true, value: true };
+        }
+        if (route === '/glide/v2/mms/query/commit/list') {
+          return {
+            ok: true,
+            value: {
+              total: 1,
+              list: [
+                {
+                  goods_id: 777,
+                  id: 888,
+                  check_status: 0,
+                  goods_name: p.title,
+                  out_goods_sn: p.code,
+                },
+              ],
+            },
+          };
+        }
+        throw new Error('Unexpected route: ' + route);
+      },
+      async wait(fn) {
+        assert.equal(await fn(), true);
+      },
+    };
+
+    const task = { id: 'task-weiyi', productSnapshot: p, backendChecks: [] };
+    await new PddApiDraft(bridge, dir, async () => {}).execute(
+      task,
+      { name: '客户店', account: '客户店:主账号' },
+      {
+        guard() {},
+        patch(v) {
+          Object.assign(task, v);
+        },
+        async step(_n, work) {
+          return work();
+        },
+      },
+    );
+
+    assert.equal(task.status, 'succeeded');
+    // 标准尺码 M/L 直接命中 spec_module，不额外请求 spec/by/name；仅自定义颜色请求一次
+    assert.equal(specByNameCalls.length, 1);
+    assert.equal(savedPayload.goods_properties.length, 3);
+    const colorProp = savedPayload.goods_properties.find((x) => x.parent_spec_id === 8640);
+    assert.equal(colorProp.vid, 0);
+    assert.equal(colorProp.value, '深灰色 · 权志龙同款');
+    assert.equal(colorProp.spec_id, 99001);
+    assert.equal(colorProp.template_module_id, 72761);
+    assert.equal(colorProp.img_url, 'https://img.pddpic.com/sku-1.png');
+    const sizeM = savedPayload.goods_properties.find((x) => x.value === 'M');
+    assert.equal(sizeM.vid, 59515);
+    assert.equal(sizeM.spec_id, 1479);
+    assert.equal(sizeM.group_id, 2);
+    assert.equal(apiSpecModuleMatches(p, buildTemplate(true)), true);
+    assert.equal(apiSpecModuleMatches(p, buildTemplate(false)), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

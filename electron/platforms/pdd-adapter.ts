@@ -187,6 +187,7 @@ export class PddAdapter {
   private task!: Task;
   private captureSavedStock = false;
   private savedZeroStocks = new Set<number>();
+  private lastSpecRowsSawNewSpec = false;
   constructor(
     private directory: string,
     private decrypt: (shop: Shop) => Promise<string>,
@@ -969,6 +970,134 @@ export class PddAdapter {
       `后台未接受属性：${name}`,
     );
   }
+  private async fillSpecModuleDom(names: string[], values: string[][]) {
+    const aliases: Record<string, string> = {
+      颜色: '颜色分类',
+      颜色分类: '颜色',
+      尺寸: '尺码',
+      尺码: '尺寸',
+    };
+    type NewSpecContainerState = {
+      title: string;
+      selectedValues: string[];
+      checkboxes: { text: string; checked: boolean; selector: string }[];
+      emptyInputSelector: string | null;
+    };
+    const readContainers = () =>
+      this.bridge.eval<NewSpecContainerState[]>(`(() => {
+        const root = document.getElementById('newSpec');
+        if (!root) return [];
+        const visible = e => !!e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+        for (const e of root.querySelectorAll('[data-goods-newspec-check],[data-goods-newspec-input]')) {
+          e.removeAttribute('data-goods-newspec-check');
+          e.removeAttribute('data-goods-newspec-input');
+        }
+        return [...root.querySelectorAll('.property-container-v2')].filter(visible).map((box, boxIdx) => {
+          const titleNode = box.querySelector('.property-name-title, [class*="sizeStandardWrapper_title"]');
+          const title = (titleNode?.innerText || '').replace(/\\*/g, '').trim();
+          const selected = new Set();
+          const checkboxes = [];
+          let cbIdx = 0;
+          for (const label of box.querySelectorAll('label')) {
+            if (!visible(label)) continue;
+            const cb = label.querySelector('input[type=checkbox]');
+            if (!cb) continue;
+            const text = (label.innerText || '').trim();
+            if (!text || text === '全选以下规格值') continue;
+            const sel = '[data-goods-newspec-check="' + boxIdx + '-' + cbIdx + '"]';
+            label.setAttribute('data-goods-newspec-check', boxIdx + '-' + cbIdx);
+            cbIdx++;
+            if (cb.checked) selected.add(text);
+            checkboxes.push({ text, checked: !!cb.checked, selector: sel });
+          }
+          const textInputs = [...box.querySelectorAll('input:not([type=checkbox]):not([type=radio]):not([type=file]):not([type=hidden])')]
+            .filter(i => visible(i) && !i.disabled && !i.readOnly && !(i.placeholder || '').includes('备注') && !(i.placeholder || '').includes('模板'));
+          let emptyInputSelector = null;
+          for (const input of textInputs) {
+            const val = (input.value || '').trim();
+            if (val) selected.add(val);
+            else if (!emptyInputSelector) {
+              input.setAttribute('data-goods-newspec-input', String(boxIdx));
+              emptyInputSelector = '[data-goods-newspec-input="' + boxIdx + '"]';
+            }
+          }
+          return { title, selectedValues: [...selected], checkboxes, emptyInputSelector };
+        });
+      })()`);
+
+    const matchBox = (boxes: NewSpecContainerState[], name: string) => {
+      const exact = boxes.filter((b) => b.title === name);
+      if (exact.length === 1) return exact[0];
+      const alias = aliases[name];
+      if (alias && !names.includes(alias)) {
+        const aliased = boxes.filter((b) => b.title === alias);
+        if (aliased.length === 1) return aliased[0];
+      }
+      return null;
+    };
+
+    const initialBoxes = await readContainers();
+    for (let i = 0; i < names.length; i++) {
+      const box = matchBox(initialBoxes, names[i]);
+      if (!box)
+        throw new ExecutionError(
+          'platform_changed',
+          `页面规格模板中未找到维度「${names[i]}」（当前有：${initialBoxes.map((b) => b.title).join('、') || '无'}），已停止并保留原页`,
+          'inspect_form',
+        );
+      const conflict = box.selectedValues.find((v) => !values[i].includes(v));
+      if (conflict)
+        throw new ExecutionError(
+          'form_changed',
+          `原填写页规格「${box.title}」已存在资料未包含的选项「${conflict}」，请核对原页`,
+          'restart_form',
+        );
+    }
+
+    for (let i = 0; i < names.length; i++) {
+      for (const targetValue of values[i]) {
+        const boxes = await readContainers();
+        const box = matchBox(boxes, names[i]);
+        if (!box)
+          throw new ExecutionError(
+            'platform_changed',
+            `页面规格模板中维度「${names[i]}」已变化，已停止并保留原页`,
+            'inspect_form',
+          );
+        if (box.selectedValues.includes(targetValue)) continue;
+        const cb = box.checkboxes.find((c) => c.text === targetValue);
+        if (cb) {
+          if (!cb.checked) {
+            await this.bridge.call('click', { selector: cb.selector });
+            await this.bridge.wait(
+              async () => {
+                const fresh = matchBox(await readContainers(), names[i]);
+                return !!fresh?.selectedValues.includes(targetValue);
+              },
+              5000,
+              `规格模板选项勾选未确认：${names[i]} / ${targetValue}`,
+            );
+          }
+          continue;
+        }
+        if (!box.emptyInputSelector)
+          throw new ExecutionError(
+            'platform_changed',
+            `规格模板「${names[i]}」没有可输入「${targetValue}」的文本框，已停止并保留原页`,
+            'inspect_form',
+          );
+        await this.bridge.fill(box.emptyInputSelector, targetValue, 'keyboard', '');
+        await this.bridge.wait(
+          async () => {
+            const fresh = matchBox(await readContainers(), names[i]);
+            return !!fresh?.selectedValues.includes(targetValue);
+          },
+          5000,
+          `规格模板选项输入未确认：${names[i]} / ${targetValue}`,
+        );
+      }
+    }
+  }
   private async skus(p: Product) {
     const names = (p.skus[0].options || []).map((o) => o.name);
     const values = names.map((_, i) => [...new Set(p.skus.map((s) => s.options![i].value))]);
@@ -977,6 +1106,7 @@ export class PddAdapter {
       throw new Error('规格组合未覆盖后台生成的全部组合，请补全 Excel；不会自动增加可购买规格');
     const read = async () => {
       const rows = await this.specRows();
+      if (this.lastSpecRowsSawNewSpec && rows.length === 0) return rows;
       if (
         rows.length > names.length ||
         rows.some(
@@ -1028,136 +1158,141 @@ export class PddAdapter {
       }
       return rows;
     };
-    await read();
-    // An interrupted original form may contain a valid prefix. Fill only missing
-    // dimensions/values; never delete or replace a conflicting existing SKU.
-    for (let i = 0; i < names.length; i++) {
-      let rows = await read();
-      if (!rows[i]) {
-        await this.bridge.clickName('button', '添加规格类型(', true);
-        rows = await this.bridge.wait(
-          async () => {
-            const current = await read();
-            return current[i]?.typeSelector ? current : false;
-          },
-          4000,
-          `后台未生成第 ${i + 1} 个规格类型输入框`,
-        );
-      }
-      if (!rows[i].name) {
-        await this.bridge.call('click', { selector: rows[i].typeSelector });
-        const option = await this.bridge.wait(
-          async () => {
-            const options = flatten((await this.bridge.snapshot()).tree).filter(
-              (n) => n.role === 'option' && n.ref && n.name?.replace(/\s*常用$/, '') === names[i],
-            );
-            return options.length === 1 ? options[0] : false;
-          },
-          4000,
-          `后台没有唯一可选的规格类型：${names[i]}`,
-        );
-        await this.bridge.call('click', { selector: option.ref });
-        await this.bridge.wait(
-          async () => {
-            const current = await read();
-            return current[i]?.name === names[i];
-          },
-          4000,
-          `后台未确认规格类型：${names[i]}`,
-        );
-      }
-      for (let j = 0; j < values[i].length; j++) {
-        // Selecting a type and blurring a value both replace controls. Re-read
-        // the current row after each transition instead of retaining its old inputs.
-        let observed: SpecRowState | undefined;
-        let current: SpecRowState;
-        try {
-          current = await this.bridge.wait(
+    const initialRows = await read();
+    const hasNewSpec = names.length > 0 && initialRows.length === 0 && this.lastSpecRowsSawNewSpec;
+    if (hasNewSpec) {
+      await this.fillSpecModuleDom(names, values);
+    } else {
+      // An interrupted original form may contain a valid prefix. Fill only missing
+      // dimensions/values; never delete or replace a conflicting existing SKU.
+      for (let i = 0; i < names.length; i++) {
+        let rows = await read();
+        if (!rows[i]) {
+          await this.bridge.clickName('button', '添加规格类型(', true);
+          rows = await this.bridge.wait(
             async () => {
-              const row = (await read())[i];
-              observed = row;
-              return row?.values.includes(values[i][j]) || row?.emptySelector ? row : false;
+              const current = await read();
+              return current[i]?.typeSelector ? current : false;
             },
             4000,
-            `规格“${names[i]}”尚未出现第 ${j + 1} 个可填写选项`,
-          );
-        } catch (error) {
-          if (!(error instanceof ExecutionError) || error.code !== 'page_timeout') throw error;
-          const facts = {
-            type: observed?.name || '',
-            inputs: observed?.controls || [],
-            buttons: observed?.buttons || [],
-          };
-          throw new ExecutionError(
-            'platform_changed',
-            `规格“${names[i]}”第 ${j + 1} 项没有可填写的输入框；已停止并保留原页`,
-            'inspect_form',
-            true,
-            {
-              source: 'spec_control',
-              expected: { name: names[i], value: values[i][j] },
-              observed: facts,
-            },
+            `后台未生成第 ${i + 1} 个规格类型输入框`,
           );
         }
-        if (current.values.includes(values[i][j])) continue;
-        const receipt = await this.bridge.fill(
-          current.emptySelector!,
-          values[i][j],
-          'keyboard',
-          '',
-          async () => {
-            const row = (await read())[i];
-            return row?.name === names[i] && row.values.includes(values[i][j]);
-          },
-        );
-        let observedCommit: SpecRowState | undefined;
-        try {
+        if (!rows[i].name) {
+          await this.bridge.call('click', { selector: rows[i].typeSelector });
+          const option = await this.bridge.wait(
+            async () => {
+              const options = flatten((await this.bridge.snapshot()).tree).filter(
+                (n) => n.role === 'option' && n.ref && n.name?.replace(/\s*常用$/, '') === names[i],
+              );
+              return options.length === 1 ? options[0] : false;
+            },
+            4000,
+            `后台没有唯一可选的规格类型：${names[i]}`,
+          );
+          await this.bridge.call('click', { selector: option.ref });
           await this.bridge.wait(
             async () => {
-              const row = (await read())[i];
-              observedCommit = row;
-              return row?.values.includes(values[i][j]);
+              const current = await read();
+              return current[i]?.name === names[i];
             },
             4000,
-            `规格选项未确认：${names[i]} / ${values[i][j]}`,
-          );
-        } catch (error) {
-          if (!(error instanceof ExecutionError) || error.code !== 'page_timeout') throw error;
-          const facts = {
-            values: observedCommit?.values || [],
-            inputs: observedCommit?.controls || [],
-            buttons: observedCommit?.buttons || [],
-            choices: observedCommit?.choices || [],
-          };
-          throw new ExecutionError(
-            'platform_changed',
-            `规格“${names[i]} / ${values[i][j]}”输入后未确认；已读到：${(observedCommit?.values || []).join('、') || '暂无'}。已停止，未填写价格或保存`,
-            'inspect_form',
-            true,
-            {
-              source: 'spec_confirmation',
-              expected: { name: names[i], value: values[i][j] },
-              observed: facts,
-              inputTrace: receipt?.trace,
-            },
+            `后台未确认规格类型：${names[i]}`,
           );
         }
-        // Visible text precedes PDD's asynchronous spec lookup. Its response can
-        // replace the whole spec row, dropping the next edit if we start early.
-        // Wait for the price table to contain this committed prefix before typing
-        // another option; DOM text alone is not a business acknowledgement.
-        await this.bridge.wait(
-          async () => {
-            const current = await read();
-            return (
-              current[i]?.values.includes(values[i][j]) &&
-              specPrefixMatches(await this.table(), current)
+        for (let j = 0; j < values[i].length; j++) {
+          // Selecting a type and blurring a value both replace controls. Re-read
+          // the current row after each transition instead of retaining its old inputs.
+          let observed: SpecRowState | undefined;
+          let current: SpecRowState;
+          try {
+            current = await this.bridge.wait(
+              async () => {
+                const row = (await read())[i];
+                observed = row;
+                return row?.values.includes(values[i][j]) || row?.emptySelector ? row : false;
+              },
+              4000,
+              `规格“${names[i]}”尚未出现第 ${j + 1} 个可填写选项`,
             );
-          },
-          8000,
-          `规格“${names[i]} / ${values[i][j]}”的组合尚未生成，已保留原页`,
-        );
+          } catch (error) {
+            if (!(error instanceof ExecutionError) || error.code !== 'page_timeout') throw error;
+            const facts = {
+              type: observed?.name || '',
+              inputs: observed?.controls || [],
+              buttons: observed?.buttons || [],
+            };
+            throw new ExecutionError(
+              'platform_changed',
+              `规格“${names[i]}”第 ${j + 1} 项没有可填写的输入框；已停止并保留原页`,
+              'inspect_form',
+              true,
+              {
+                source: 'spec_control',
+                expected: { name: names[i], value: values[i][j] },
+                observed: facts,
+              },
+            );
+          }
+          if (current.values.includes(values[i][j])) continue;
+          const receipt = await this.bridge.fill(
+            current.emptySelector!,
+            values[i][j],
+            'keyboard',
+            '',
+            async () => {
+              const row = (await read())[i];
+              return row?.name === names[i] && row.values.includes(values[i][j]);
+            },
+          );
+          let observedCommit: SpecRowState | undefined;
+          try {
+            await this.bridge.wait(
+              async () => {
+                const row = (await read())[i];
+                observedCommit = row;
+                return row?.values.includes(values[i][j]);
+              },
+              4000,
+              `规格选项未确认：${names[i]} / ${values[i][j]}`,
+            );
+          } catch (error) {
+            if (!(error instanceof ExecutionError) || error.code !== 'page_timeout') throw error;
+            const facts = {
+              values: observedCommit?.values || [],
+              inputs: observedCommit?.controls || [],
+              buttons: observedCommit?.buttons || [],
+              choices: observedCommit?.choices || [],
+            };
+            throw new ExecutionError(
+              'platform_changed',
+              `规格“${names[i]} / ${values[i][j]}”输入后未确认；已读到：${(observedCommit?.values || []).join('、') || '暂无'}。已停止，未填写价格或保存`,
+              'inspect_form',
+              true,
+              {
+                source: 'spec_confirmation',
+                expected: { name: names[i], value: values[i][j] },
+                observed: facts,
+                inputTrace: receipt?.trace,
+              },
+            );
+          }
+          // Visible text precedes PDD's asynchronous spec lookup. Its response can
+          // replace the whole spec row, dropping the next edit if we start early.
+          // Wait for the price table to contain this committed prefix before typing
+          // another option; DOM text alone is not a business acknowledgement.
+          await this.bridge.wait(
+            async () => {
+              const current = await read();
+              return (
+                current[i]?.values.includes(values[i][j]) &&
+                specPrefixMatches(await this.table(), current)
+              );
+            },
+            8000,
+            `规格“${names[i]} / ${values[i][j]}”的组合尚未生成，已保留原页`,
+          );
+        }
       }
     }
     const matrixMatches = (table: SkuTable) => {
@@ -1198,8 +1333,9 @@ export class PddAdapter {
       return new Set(actual).size === actual.length && actual.every((key) => expected.has(key));
     };
     let observedTable = await this.table();
-    const enteredRows = await read();
+    const enteredRows = hasNewSpec ? [] : await read();
     if (
+      !hasNewSpec &&
       names.length &&
       !matrixMatches(observedTable) &&
       partialMatrixMatches(observedTable) &&
@@ -1248,7 +1384,7 @@ export class PddAdapter {
       );
     } catch (error) {
       if (!(error instanceof ExecutionError) || error.code !== 'page_timeout') throw error;
-      const rows = await read();
+      const rows = hasNewSpec ? [] : await read();
       const facts = {
         expectedRows: p.skus.length,
         headers: observedTable.headers,
@@ -1597,11 +1733,12 @@ export class PddAdapter {
       );
     return result;
   }
-  private specRows() {
-    return this.bridge.eval<SpecRowState[]>(`(() => {
+  private async specRows(): Promise<SpecRowState[]> {
+    this.lastSpecRowsSawNewSpec = false;
+    const result = await this.bridge.eval<{ rows: SpecRowState[]; hasNewSpec: boolean }>(`(() => {
     const visible=e=>e.getClientRects().length>0&&getComputedStyle(e).visibility!=='hidden';
     for(const e of document.querySelectorAll('[data-goods-spec-type],[data-goods-spec-empty],[data-goods-spec-value]')){e.removeAttribute('data-goods-spec-type');e.removeAttribute('data-goods-spec-empty');e.removeAttribute('data-goods-spec-value');}
-    return [...document.querySelectorAll('.goods-spec-row')].filter(visible).map((row,index)=>{
+    const rows = [...document.querySelectorAll('.goods-spec-row')].filter(visible).map((row,index)=>{
       const types=[...row.querySelectorAll('input[placeholder^="规格类型"]')].filter(visible);
       if(types.length>1)throw Error('同一规格行有多个可见的类型控件，无法唯一核对；未改写规格');
       const type=types[0];
@@ -1615,19 +1752,34 @@ export class PddAdapter {
       const choices=[...row.querySelectorAll('[role=checkbox],[role=radio],[aria-selected],[aria-pressed]')].filter(visible).slice(0,8).map(e=>({text:e.textContent.trim().slice(0,40),checked:e.getAttribute('aria-checked'),selected:e.getAttribute('aria-selected'),pressed:e.getAttribute('aria-pressed')}));
       return {name:type?.value||'',values:filled.map(e=>e.value),valueSelectors,typeSelector:type?'[data-goods-spec-type="'+index+'"]':'',emptySelector:empty?'[data-goods-spec-empty="'+index+'"]':null,controls,buttons,choices};
     });
+    const hasNewSpec = rows.length === 0 && !!document.querySelector('#newSpec .property-container-v2');
+    return { rows, hasNewSpec };
   })()`);
+    this.lastSpecRowsSawNewSpec = Boolean(result?.hasNewSpec);
+    return Array.isArray(result?.rows) ? result.rows : [];
   }
   private matchSkuRows(table: SkuTable, p: Product) {
+    const aliases: Record<string, string> = {
+      颜色: '颜色分类',
+      颜色分类: '颜色',
+      尺寸: '尺码',
+      尺码: '尺寸',
+    };
     const names = (p.skus[0].options || []).map((option) => option.name);
     if (table.rows.length !== p.skus.length) throw new Error('后台规格数量变化');
-    if (names.some((name) => table.headers.filter((header) => header === name).length !== 1))
-      throw new Error('后台规格列无法唯一定位');
+    const resolvedColumns = names.map((name) => {
+      if (table.headers.filter((header) => header === name).length === 1)
+        return table.headers.indexOf(name);
+      const alias = aliases[name];
+      if (alias && !names.includes(alias) && table.headers.filter((h) => h === alias).length === 1)
+        return table.headers.indexOf(alias);
+      return -1;
+    });
+    if (resolvedColumns.some((col) => col < 0)) throw new Error('后台规格列无法唯一定位');
     const used = new Set<number>();
     return p.skus.map((sku) => {
       const rows = table.rows.filter((row) =>
-        names.every(
-          (name, i) => row.cells[table.headers.indexOf(name)]?.text === sku.options![i].value,
-        ),
+        resolvedColumns.every((col, i) => row.cells[col]?.text === sku.options![i].value),
       );
       if (rows.length !== 1 || used.has(rows[0].index)) throw new Error('后台规格组合未唯一匹配');
       used.add(rows[0].index);

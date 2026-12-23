@@ -366,6 +366,8 @@ export type Task = {
     uploads?: Record<string, { url: string; width: number; height: number }>;
     /** 到店安装模板在页面下拉里解析出来的模板 ID（资料里填名字时用）。 */
     installTemplateId?: string;
+    /** 规格维度别名映射（如 颜色 → 颜色分类），供保存后读回核对一致。 */
+    specAliases?: Record<string, string>;
     /** 抖店：保存成功后回写的商品编号，重跑时用它更新同一条而不是再建一条。 */
     productId?: string;
   };

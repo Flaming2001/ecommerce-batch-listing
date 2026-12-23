@@ -1264,15 +1264,191 @@ export function pageUploadScript(
   );
 }
 
+export type SpecModuleProp = Row & {
+  id: number;
+  pid: number;
+  ref_pid: number;
+  spec_id: number;
+  name_alias: string;
+  upload_pic?: boolean;
+  value_unit?: string;
+  values?: Row[];
+};
+
+export type ParsedSpecModule = {
+  id: number;
+  properties: SpecModuleProp[];
+};
+
+const SPEC_NAME_ALIASES: Record<string, string> = {
+  颜色: '颜色分类',
+  颜色分类: '颜色',
+  尺寸: '尺码',
+  尺码: '尺寸',
+};
+
+/**
+ * 解析拼多多类目模板中的 spec_module（如服饰类目的「颜色分类」「尺码」规格属性模板）。
+ * - 空对象 `{}` 或未定义：普通规格类目，返回 null。
+ * - 非空但缺少标准 id / properties 结构：抛出 unsupported_category_spec，安全拦截。
+ */
+export function parseSpecModule(template: Row, goodsId?: string): ParsedSpecModule | null {
+  const raw = template.spec_module;
+  if (raw === undefined || raw === null) return null;
+  const sm = record(raw, '类目规格模板');
+  if (!Object.keys(sm).length) return null;
+  const moduleId = Number(sm.id);
+  const props = Array.isArray(sm.properties) ? sm.properties : null;
+  const valid =
+    Number.isSafeInteger(moduleId) &&
+    moduleId > 0 &&
+    props !== null &&
+    props.length > 0 &&
+    props.every(
+      (item) =>
+        isRecord(item) &&
+        Number.isSafeInteger(Number(item.id)) &&
+        Number(item.id) > 0 &&
+        Number.isSafeInteger(Number(item.pid)) &&
+        Number(item.pid) > 0 &&
+        Number.isSafeInteger(Number(item.ref_pid)) &&
+        Number(item.ref_pid) > 0 &&
+        Number.isSafeInteger(Number(item.spec_id)) &&
+        Number(item.spec_id) > 0 &&
+        typeof item.name_alias === 'string' &&
+        item.name_alias.trim().length > 0,
+    );
+  if (!valid) {
+    throw new ExecutionError(
+      'unsupported_category_spec',
+      `该类目的规格与类目属性关联，当前版本暂不能自动保存。${goodsId ? `已保留原商品编号 ${goodsId}，` : ''}规格尚未填写。请保留商品资料，待适配此类目后继续原任务。`,
+      'inspect_form',
+    );
+  }
+  return {
+    id: moduleId,
+    properties: props.map((item) => ({
+      ...(item as Row),
+      id: Number((item as Row).id),
+      pid: Number((item as Row).pid),
+      ref_pid: Number((item as Row).ref_pid),
+      spec_id: Number((item as Row).spec_id),
+      name_alias: String((item as Row).name_alias).trim(),
+      upload_pic: Boolean((item as Row).upload_pic),
+      value_unit: String((item as Row).value_unit || ''),
+      values: Array.isArray((item as Row).values)
+        ? ((item as Row).values as unknown[]).filter(isRecord)
+        : [],
+    })),
+  };
+}
+
+export function matchSpecModuleProperty(
+  specModule: ParsedSpecModule,
+  optionName: string,
+  allOptionNames: string[],
+): SpecModuleProp | null {
+  const exact = specModule.properties.filter((prop) => prop.name_alias === optionName);
+  if (exact.length === 1) return exact[0];
+  const alias = SPEC_NAME_ALIASES[optionName];
+  if (alias && !allOptionNames.includes(alias)) {
+    const aliased = specModule.properties.filter((prop) => prop.name_alias === alias);
+    if (aliased.length === 1) return aliased[0];
+  }
+  return null;
+}
+
+export function pickSpecModuleValue(prop: SpecModuleProp, value: string): Row | null {
+  const values = Array.isArray(prop.values) ? prop.values : [];
+  const matches = values.filter((item) => String(item.value ?? '') === value);
+  if (!matches.length) return null;
+  if (matches.length === 1) return matches[0];
+  for (const preferredGroup of ['中国码', '通用']) {
+    const found = matches.find(
+      (item) => isRecord(item.group) && String(item.group.name ?? '') === preferredGroup,
+    );
+    if (found) return found;
+  }
+  return matches[0];
+}
+
+export function resolveSpecParent(
+  specNames: Row[],
+  optionName: string,
+  allOptionNames: string[] = [],
+): { parentId: number; parentName: string } {
+  const pickFrom = (name: string): { parentId: number; parentName: string } | null => {
+    const candidates = specNames.filter((n) => n.value === name);
+    if (!candidates.length) return null;
+    if (candidates.length === 1) return { parentId: id(candidates[0].id), parentName: name };
+    const recommended = candidates.filter((n) => n.is_recommended === true);
+    if (recommended.length === 1) return { parentId: id(recommended[0].id), parentName: name };
+    if (recommended.length === 0) {
+      // 拼多多部分类目（如 26771 棒球服）对「颜色」「尺寸」返回多条同名且非推荐项，取最小标准 ID。
+      const sorted = [...candidates]
+        .filter((n) => Number.isSafeInteger(Number(n.id)) && Number(n.id) > 0)
+        .sort((a, b) => Number(a.id) - Number(b.id));
+      if (sorted.length) return { parentId: id(sorted[0].id), parentName: name };
+    }
+    changed('规格类型未唯一确认：' + optionName);
+  };
+  const direct = pickFrom(optionName);
+  if (direct) return direct;
+  const alias = SPEC_NAME_ALIASES[optionName];
+  if (alias && !allOptionNames.includes(alias)) {
+    const aliased = pickFrom(alias);
+    if (aliased) return aliased;
+  }
+  changed('规格类型未唯一确认：' + optionName);
+}
+
+export function apiSpecModuleMatches(
+  p: Product,
+  template: Row,
+  specAliases?: Record<string, string>,
+): boolean {
+  const specModule = parseSpecModule(template);
+  if (!specModule) return true;
+  const allNames = (p.skus[0]?.options || []).map((o) => o.name);
+  const expectedByProp = new Map<number, Set<string>>();
+  for (const s of p.skus) {
+    for (const o of s.options || []) {
+      const targetName = specAliases?.[o.name] || o.name;
+      const prop =
+        specModule.properties.find((x) => x.name_alias === targetName) ||
+        matchSpecModuleProperty(specModule, o.name, allNames);
+      if (!prop) continue;
+      if (!expectedByProp.has(prop.id)) expectedByProp.set(prop.id, new Set<string>());
+      expectedByProp.get(prop.id)!.add(o.value);
+    }
+  }
+  for (const [propId, expectedValues] of expectedByProp.entries()) {
+    const prop = specModule.properties.find((x) => x.id === propId);
+    const saved = Array.isArray(prop?.goods_properties)
+      ? (prop!.goods_properties as unknown[]).filter(isRecord)
+      : [];
+    for (const val of expectedValues) {
+      const found = saved.some((entry) => String(entry.v_value ?? entry.value ?? '') === val);
+      if (!found) return false;
+    }
+  }
+  return true;
+}
+
 export function apiSkuMatches(
   p: Product,
   value: unknown,
   uploads: Record<string, Upload>,
+  specAliases?: Record<string, string>,
 ): boolean {
   const actual = rows(value, '保存规格');
   if (actual.length !== p.skus.length) return false;
   const used = new Set<Row>();
   for (const s of p.skus) {
+    const expectedOptions = (s.options || []).map((o) => ({
+      name: specAliases?.[o.name] || o.name,
+      value: o.value,
+    }));
     const matches = actual.filter(
       (a) =>
         Array.isArray(a.spec) &&
@@ -1281,7 +1457,7 @@ export function apiSkuMatches(
             name: String(v.parent_name),
             value: String(v.spec_name),
           })),
-        ) === skuKey(s.options || []),
+        ) === skuKey(expectedOptions),
     );
     if (matches.length !== 1 || used.has(matches[0])) return false;
     const a = matches[0];
@@ -1399,7 +1575,7 @@ export class PddApiDraft {
       rows(initial.sku, '初始规格').length
     )
       changed('原编号已有商品资料，未覆盖；请核对原API任务');
-    const { template, properties } = await context.step(
+    const { template, properties, specModule } = await context.step(
       'API映射基本资料与类目属性',
       async () => {
         const template = record(
@@ -1410,22 +1586,32 @@ export class PddApiDraft {
           ),
           '类目模板',
         );
-        if (Object.keys(record(template.spec_module, '类目规格模板')).length)
-          throw new ExecutionError(
-            'unsupported_category_spec',
-            `该类目的规格与类目属性关联，当前版本暂不能自动保存。已保留原商品编号 ${t.goodsId}，规格尚未填写。请保留商品资料，待适配此类目后继续原任务。`,
-            'inspect_form',
-          );
+        const specModule = parseSpecModule(template, t.goodsId);
         const properties = await resolveDynamicProperties(p, template, category.id, request);
-        return { template, properties };
+        return { template, properties, specModule };
       },
       'basic',
     );
-    const specNames = rows(
-      await request('/glide/v2/mms/query/spec/name/list', { cat_id: category.id }),
-      '规格类型',
-    );
+    const allOptionNames = (p.skus[0]?.options || []).map((o) => o.name);
+    const needsSpecNames =
+      !specModule ||
+      allOptionNames.some((name) => !matchSpecModuleProperty(specModule, name, allOptionNames));
+    const specNames = needsSpecNames
+      ? rows(
+          await request('/glide/v2/mms/query/spec/name/list', { cat_id: category.id }),
+          '规格类型',
+        )
+      : [];
     const specMap = new Map<string, Row>();
+    const specModuleEntries: Array<{
+      optionName: string;
+      optionValue: string;
+      prop: SpecModuleProp;
+      vid: number;
+      specId: number;
+      groupId: number;
+    }> = [];
+    const specAliases: Record<string, string> = {};
     await context.step(
       'API解析属性与规格选项',
       async () => {
@@ -1433,25 +1619,76 @@ export class PddApiDraft {
           for (const option of s.options || []) {
             const key = skuKey([option]);
             if (specMap.has(key)) continue;
-            let parents = specNames.filter((n) => n.value === option.name);
-            if (parents.length > 1) parents = parents.filter((n) => n.is_recommended === true);
-            if (parents.length !== 1) changed('规格类型未唯一确认：' + option.name);
-            const parentId = id(parents[0].id),
-              valueId = id(
+            const matchedProp = specModule
+              ? matchSpecModuleProperty(specModule, option.name, allOptionNames)
+              : null;
+            if (matchedProp) {
+              const parentId = matchedProp.spec_id;
+              const parentName = matchedProp.name_alias;
+              if (parentName !== option.name) specAliases[option.name] = parentName;
+              const standardVal = pickSpecModuleValue(matchedProp, option.value);
+              const standardSpecId = standardVal ? Number(standardVal.spec_id) : 0;
+              const valueId =
+                Number.isSafeInteger(standardSpecId) && standardSpecId > 0
+                  ? standardSpecId
+                  : id(
+                      await request('/glide/v2/mms/query/spec/by/name', {
+                        parent_id: parentId,
+                        name: option.value,
+                        cat_id: category.id,
+                      }),
+                    );
+              const vid =
+                standardVal &&
+                Number.isSafeInteger(Number(standardVal.vid)) &&
+                Number(standardVal.vid) > 0
+                  ? Number(standardVal.vid)
+                  : 0;
+              const groupId =
+                standardVal &&
+                isRecord(standardVal.group) &&
+                typeof standardVal.group.id === 'number'
+                  ? standardVal.group.id
+                  : 0;
+              specMap.set(key, {
+                parent_id: parentId,
+                parent_name: parentName,
+                spec_id: valueId,
+                spec_name: option.value,
+                is_custom: 0,
+              });
+              specModuleEntries.push({
+                optionName: option.name,
+                optionValue: option.value,
+                prop: matchedProp,
+                vid,
+                specId: valueId,
+                groupId,
+              });
+            } else {
+              const { parentId, parentName } = resolveSpecParent(
+                specNames,
+                option.name,
+                allOptionNames,
+              );
+              if (parentName !== option.name) specAliases[option.name] = parentName;
+              const valueId = id(
                 await request('/glide/v2/mms/query/spec/by/name', {
                   parent_id: parentId,
                   name: option.value,
                   cat_id: category.id,
                 }),
               );
-            specMap.set(key, {
-              parent_id: parentId,
-              parent_name: option.name,
-              spec_id: valueId,
-              spec_name: option.value,
-              is_custom: 0,
-            });
+              specMap.set(key, {
+                parent_id: parentId,
+                parent_name: parentName,
+                spec_id: valueId,
+                spec_name: option.value,
+                is_custom: 0,
+              });
+            }
           }
+        if (Object.keys(specAliases).length) patch({ specAliases });
         if (p.skus.length > Number(template.max_sku_num)) changed('组合数量超过当前类目限制');
       },
       'skus',
@@ -1652,6 +1889,33 @@ export class PddApiDraft {
       'images',
     );
     const image = (key: string) => uploaded[p.images[key].id].url;
+    const specModuleProperties: Row[] = specModule
+      ? specModuleEntries.map((entry) => {
+          const skuWithImage = entry.prop.upload_pic
+            ? p.skus.find(
+                (s) =>
+                  s.image &&
+                  (s.options || []).some(
+                    (o) => o.name === entry.optionName && o.value === entry.optionValue,
+                  ),
+              )
+            : undefined;
+          return {
+            pid: entry.prop.pid,
+            ref_pid: entry.prop.ref_pid,
+            template_pid: entry.prop.id,
+            template_module_id: specModule.id,
+            value: entry.optionValue,
+            value_unit: entry.prop.value_unit || '',
+            vid: entry.vid,
+            parent_spec_id: entry.prop.spec_id,
+            spec_id: entry.specId,
+            note: '',
+            img_url: skuWithImage?.image ? image(skuWithImage.image) : '',
+            group_id: entry.groupId,
+          };
+        })
+      : [];
     const discount = p.discount ? Math.round(Number(p.discount) * 10) : undefined;
     const payload = {
       goods_id: Number(t.goodsId),
@@ -1663,7 +1927,7 @@ export class PddApiDraft {
       cat_ids: category.ids,
       cats: category.cats,
       propertys_tid: id(template.id),
-      goods_properties: properties,
+      goods_properties: [...properties, ...specModuleProperties],
       goods_property_group: null,
       is_draft: false,
       is_auto_save: false,
@@ -1835,7 +2099,12 @@ export class PddApiDraft {
           ['category', d.cat_id === state.categoryId, '商品类目编号'],
           ['brand', attrs, '品牌选项'],
           ['attributes', attrs, '类目属性'],
-          ['skus', apiSkuMatches(p, d.sku, state.uploads!), '规格、价格、库存、编码及规格图'],
+          [
+            'skus',
+            apiSkuMatches(p, d.sku, state.uploads!, state.specAliases) &&
+              apiSpecModuleMatches(p, template, state.specAliases),
+            '规格、价格、库存、编码及规格图',
+          ],
           [
             'images',
             imageMatch(1, p.main) &&
