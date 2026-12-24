@@ -32,7 +32,7 @@ import {
 import { templateShopProblem } from './pdd-template-guard';
 import { PDD_DISCOUNT_STATE, type DiscountPageFacts } from './pdd-discount';
 import { BrowserBridge, flatten } from '../browser-bridge';
-import { PddApiDraft, PDD_TEMPLATE_OPTIONS } from './pdd-api-draft';
+import { PddApiDraft, PDD_TEMPLATE_OPTIONS, apiCategory } from './pdd-api-draft';
 import { ExecutionError, type ExecutionContext } from '../execution';
 import type { Product, Shop, Task, TaskStep, BackendCheck, ShopLoginEvent } from '../../src/types';
 import type { LoginPageFacts, PageFacts, PageRecovery, RecoveryResult } from '../agent-service';
@@ -113,6 +113,14 @@ export function confirmedDraftZeroStocks(body: unknown, t: Task, p: Product): nu
     if (expected.stock === '0' && s.quantity === 0 && s.quantity_delta === 0) zeros.push(i);
   }
   return zeros;
+}
+export function shouldRestorePddApiMode(t: Task): boolean {
+  if (t.executionMode || t.goodsId || t.saveAttemptedAt) return false;
+  return (
+    (Array.isArray(t.previousGoodsIds) && t.previousGoodsIds.length > 0) ||
+    (t.logs || []).some((l) => /自动切换为页面填写模式/.test(l.message || '')) ||
+    (t.timings || []).some((s) => /^API/.test(s.name || ''))
+  );
 }
 export function specPrefixMatches(table: SkuTable, specs: { name: string; values: string[] }[]) {
   const dimensions = specs.filter((s) => s.name && s.values.length);
@@ -704,6 +712,69 @@ export class PddAdapter {
       `后台尚未选中末级类目“${leaf}”，请核对分类页面`,
     );
   }
+  private async openFormViaCategoryApi(p: Product) {
+    const leaf = pddCategoryLeaf(p.category);
+    if (!leaf)
+      throw new ExecutionError('invalid_product', '请填写最后一级商品类目', 'edit_product');
+    const searchRes = await this.bridge.eval<{ ok: boolean; value?: unknown; error?: string }>(
+      `(async () => {
+        try {
+          const sdk = window.__mms?.fetch;
+          if (typeof sdk?.get !== 'function') return { ok: false, error: '后台接口运行时未就绪' };
+          const value = await sdk.get('/vodka/v2/mms/search/categories/v2', { keyword: ${JSON.stringify(leaf)} });
+          return { ok: true, value };
+        } catch (e) {
+          return { ok: false, error: String(e) };
+        }
+      })()`,
+      15000,
+    );
+    if (!searchRes?.ok)
+      throw new ExecutionError(
+        'platform_changed',
+        `新版发布页读取类目失败：${searchRes?.error || '接口未返回数据'}`,
+        'inspect_form',
+      );
+    const category = apiCategory(searchRes.value, p.category, {
+      title: p.title,
+      audience: p.audience,
+    });
+    const allocated = await this.bridge.eval<{
+      ok: boolean;
+      goodsId?: string;
+      commitId?: string;
+      error?: string;
+    }>(
+      `(async () => {
+        try {
+          const sdk = window.__mms?.fetch;
+          if (typeof sdk?.post !== 'function') return { ok: false, error: '后台接口运行时未就绪' };
+          const res = await sdk.post('/glide/v2/mms/edit/commit/create_new', {});
+          const goodsId = res?.goods_id ? String(res.goods_id) : '';
+          const commitId = res?.goods_commit_id ? String(res.goods_commit_id) : '';
+          if (!goodsId || !commitId) return { ok: false, error: '后台未返回新商品草稿编号' };
+          const cats = ${JSON.stringify(category.cats)};
+          for (let i = 1; i <= 4; i++) {
+            const c = cats[i - 1];
+            if (c) sessionStorage.setItem('NEWCATEGRORY' + i, JSON.stringify({ name: c.cat_name, id: c.cat_id }));
+            else sessionStorage.removeItem('NEWCATEGRORY' + i);
+          }
+          return { ok: true, goodsId, commitId };
+        } catch (e) {
+          return { ok: false, error: String(e) };
+        }
+      })()`,
+      15000,
+    );
+    if (!allocated?.ok || !allocated.goodsId || !allocated.commitId)
+      throw new ExecutionError(
+        'platform_changed',
+        `新版发布页分配商品编号失败：${allocated?.error || '未知错误'}`,
+        'inspect_form',
+      );
+    const url = `https://mms.pinduoduo.com/goods/goods_add/index?type=add&from=category&id=${encodeURIComponent(allocated.commitId)}&goods_id=${encodeURIComponent(allocated.goodsId)}&cat_id=${encodeURIComponent(String(category.id))}`;
+    await this.bridge.navigate(url);
+  }
   async execute(t: Task, shop: Shop, context: ExecutionContext, reuseTab = false, restart = false) {
     this.context = context;
     this.task = t;
@@ -729,6 +800,13 @@ export class PddAdapter {
       await this.bridge.connect(shop.browserProfile);
     });
     await this.timed(t, '登录与核对店铺', async () => await this.login(shop, t, loginCheckOnly));
+    if (shouldRestorePddApiMode(t)) {
+      this.patch(
+        t,
+        { executionMode: 'pdd_api' },
+        '原任务此前切回页面模式且尚未创建填写页，自动恢复为 API 模式尝试保存草稿',
+      );
+    }
     if (t.executionMode === 'pdd_api') {
       try {
         await new PddApiDraft(this.bridge, this.directory, () => this.checkIdentity(shop)).execute(
@@ -822,8 +900,28 @@ export class PddAdapter {
     if (!existingForm)
       await this.timed(t, '选择类目并打开填写页', async () => {
         await this.bridge.navigate('https://mms.pinduoduo.com/goods/category');
-        await this.selectCategory(p.category);
-        await this.bridge.clickName('button', '确认发布该类商品');
+        const pageMode = await this.bridge.wait<'legacy' | 'new' | false>(
+          () =>
+            this.bridge.eval<'legacy' | 'new' | false>(
+              `(() => {
+                const visible = e => !!e && e.getClientRects().length > 0 && getComputedStyle(e).visibility !== 'hidden';
+                const legacy = [...document.querySelectorAll('input[placeholder="请输入关键词搜索分类"]')].filter(visible);
+                if (legacy.length === 1) return 'legacy';
+                const hasNewTitle = [...document.querySelectorAll('input')].some(i => visible(i) && (i.placeholder || '').includes('商品标题组成'));
+                const hasNextBtn = [...document.querySelectorAll('button,[role=button]')].some(b => visible(b) && (b.innerText || '').includes('下一步'));
+                if (hasNewTitle || hasNextBtn) return 'new';
+                return false;
+              })()`,
+            ),
+          12000,
+          '后台类目搜索框未加载，请核对分类页面',
+        );
+        if (pageMode === 'legacy') {
+          await this.selectCategory(p.category);
+          await this.bridge.clickName('button', '确认发布该类商品');
+        } else {
+          await this.openFormViaCategoryApi(p);
+        }
         const form = await this.bridge.wait(
           async () =>
             await this.bridge.eval<{ url: string } | false>(
