@@ -16,13 +16,13 @@
 **电商批量上架助手**支持拼多多、淘宝 / 天猫和抖店。原 Pro 商业版与标准版现已**全面合并至本仓库**，基于 **Apache-2.0 协议开源并免费商用**：内置原生 **AI 生图工作台**、**比特浏览器免扩展多店并发（1–10 店）**、**多店差异化一键防重**、**在售采集与跨平台复制**，以及 **23 个全链路 MCP 工具**。**所有自动化任务均只保存到草稿箱，正式发布由你在商家后台确认。**
 
 <p align="center">
-  <a href="https://github.com/XXm222/ecommerce-batch-listing/releases/download/v0.2.1/GoodsWorkspace-0.2.1-win-x64.exe"><img src="docs/assets/download-windows.svg" alt="下载 Windows x64 安装包" width="152"></a>
+  <a href="https://github.com/XXm222/ecommerce-batch-listing/releases/download/v0.2.2/GoodsWorkspace-0.2.2-win-x64.exe"><img src="docs/assets/download-windows.svg" alt="下载 Windows x64 安装包" width="152"></a>
   &nbsp;
-  <a href="https://github.com/XXm222/ecommerce-batch-listing/releases/download/v0.2.1/GoodsWorkspace-0.2.1-mac-arm64.dmg"><img src="docs/assets/download-macos.svg" alt="下载 macOS Apple 芯片安装包" width="152"></a>
+  <a href="https://github.com/XXm222/ecommerce-batch-listing/releases/download/v0.2.2/GoodsWorkspace-0.2.2-mac-arm64.dmg"><img src="docs/assets/download-macos.svg" alt="下载 macOS Apple 芯片安装包" width="152"></a>
 </p>
 
 <p align="center">
-  最新正式版 <a href="https://github.com/XXm222/ecommerce-batch-listing/releases/tag/v0.2.1">v0.2.1</a> · <a href="https://github.com/XXm222/ecommerce-batch-listing/releases/download/v0.2.1/SHA256SUMS.txt">SHA-256 校验值</a> · <a href="CHANGELOG.md">更新记录</a>
+  最新正式版 <a href="https://github.com/XXm222/ecommerce-batch-listing/releases/tag/v0.2.2">v0.2.2</a> · <a href="https://github.com/XXm222/ecommerce-batch-listing/releases/download/v0.2.2/SHA256SUMS.txt">SHA-256 校验值</a> · <a href="CHANGELOG.md">更新记录</a>
 </p>
 
 <p align="center"><sub>遵循 <a href="LICENSE">Apache-2.0</a> 开源协议 · <strong>商用免费</strong>（v0.2.0 已内置全部原 Pro 能力） · <strong>二次分发须在 <a href="NOTICE">NOTICE</a> 中写明本项目出处</strong> · 特定类目代适配按服务收费</sub></p>

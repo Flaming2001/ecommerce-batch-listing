@@ -1,7 +1,7 @@
 {
   "name": "goods-workspace",
   "productName": "商品运营台",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "description": "电商批量上架助手：AI 生图、Excel 资料库、比特浏览器多店并发与 MCP 自动保存草稿",
   "author": "商品运营台项目",
@@ -47,7 +47,7 @@
     "appId": "com.goodsworkspace.desktop",
     "productName": "商品运营台",
     "directories": {
-      "output": "release/0.2.1"
+      "output": "release/0.2.2"
     },
     "files": [
       "dist/**",
