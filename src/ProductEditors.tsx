@@ -6,6 +6,7 @@ import type { PlatformId } from './platforms';
 import { RIM_OPTIONS } from './pdd-rim';
 // ERP extension: optional Pinduoduo cost-based price estimate.
 import { ErpPricingPanel } from './ErpPricingPanel';
+import { ErpSkuPlanner } from './ErpSkuPlanner';
 
 export function SkuEditor({
   product,
@@ -105,8 +106,14 @@ export function SkuEditor({
           </div>
         </details>
       </div>
+      <ErpSkuPlanner
+        key={`planner-${product.id}`}
+        skus={product.skus}
+        disabled={disabled}
+        onChange={onChange}
+      />
       {platform === 'pdd' ? (
-        <ErpPricingPanel key={product.id} skus={product.skus} disabled={disabled} onChange={onChange} />
+        <ErpPricingPanel key={`pricing-${product.id}`} skus={product.skus} disabled={disabled} onChange={onChange} />
       ) : null}
       {dimensionsDiffer ? (
         <p className="sku-image-warning" role="status">
