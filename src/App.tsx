@@ -51,6 +51,7 @@ import {
   isTaobaoProduct,
   lowestPrice,
   missingSkuImages,
+  newProduct,
   problems,
 } from './domain';
 import { preflightNotice } from './product-checks';
@@ -416,6 +417,12 @@ export default function App() {
     } finally {
       setUpdatingPlatformId('');
     }
+  };
+  // ERP extension: a fresh local PDD product, independent of collection or Excel.
+  const createFreshProduct = () => {
+    if (busy || loading || fatal) return;
+    setPendingAutoPickIds([]);
+    setPending([{ ...newProduct(), source: '手动录入', templateFormat: '运营模板 v3' }]);
   };
   const handleImportResult = (
     result: { products: Product[]; failures: { file: string; reason: string }[] } | null,
@@ -827,9 +834,17 @@ export default function App() {
               <div className="page-heading products-heading">
                 <div>
                   <h1>商品资料</h1>
-                  <p>导入、核对并保存商品，再按店铺批量保存草稿</p>
+                  <p>新建或导入商品，核对并保存资料，再按店铺批量保存草稿</p>
                 </div>
                 <div className="page-actions">
+                  <button
+                    className="button primary"
+                    disabled={busy || !!fatal || loading}
+                    onClick={createFreshProduct}
+                  >
+                    <Plus size={16} strokeWidth={1.75} />
+                    新建商品
+                  </button>
                   <button className="button ghost" onClick={() => setHelp(true)}>
                     <Download size={15} strokeWidth={1.75} />
                     模板下载
@@ -902,8 +917,8 @@ export default function App() {
                         <Upload size={18} strokeWidth={1.75} />
                       </span>
                       <div>
-                        <h2>第一件商品，从这里导入</h2>
-                        <p>Excel 填商品资料，图片支持内嵌读取，也可在导入后批量补充</p>
+                        <h2>创建或导入第一件商品</h2>
+                        <p>可直接新建商品，也可导入 Excel 及内嵌图片。</p>
                       </div>
                     </div>
                     <div className="import-options">
