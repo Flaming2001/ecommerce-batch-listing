@@ -1,5 +1,5 @@
 name: ERP Windows test build
-# Test 02: blank product entry and deterministic SKU planner
+# Test 02b: inline SKU and pricing panel layout
 
 on:
   push:
@@ -36,7 +36,7 @@ jobs:
       - run: pnpm exec electron-builder --win nsis --x64 --publish never
       - uses: actions/upload-artifact@v4
         with:
-          name: ERP-Windows-Test-02
+          name: ERP-Windows-Test-02b
           path: release/*/GoodsWorkspace-*-win-x64.exe
           if-no-files-found: error
           retention-days: 7
