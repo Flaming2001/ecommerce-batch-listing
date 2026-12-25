@@ -4,6 +4,8 @@ import type { Asset, ImageTarget, Product, Sku } from './types';
 import { imageSizeText, isTaobaoProduct, missingSkuImages, withSkuOptions } from './domain';
 import type { PlatformId } from './platforms';
 import { RIM_OPTIONS } from './pdd-rim';
+// ERP extension: optional Pinduoduo cost-based price estimate.
+import { ErpPricingPanel } from './ErpPricingPanel';
 
 export function SkuEditor({
   product,
@@ -103,6 +105,9 @@ export function SkuEditor({
           </div>
         </details>
       </div>
+      {platform === 'pdd' ? (
+        <ErpPricingPanel key={product.id} skus={product.skus} disabled={disabled} onChange={onChange} />
+      ) : null}
       {dimensionsDiffer ? (
         <p className="sku-image-warning" role="status">
           各组合的规格名称不一致，请先核对；修改上方名称会统一所有组合的名称，并保留每行选项。
