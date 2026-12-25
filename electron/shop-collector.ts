@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto';
 import JSZip from 'jszip';
 import { BrowserBridge, flatten } from './browser-bridge';
 import { PddLogin } from './platforms/pdd-login';
+// ERP extension: match fixed specification columns and verify every response row exactly once.
+import { matchCollectedSkuRows } from './pdd-collector-sku';
 import {
   readSkuTable,
   readRemoteImages,
@@ -427,6 +429,9 @@ export function productFromPage(
       throw Error('来源商品编码与页面不一致，未导出');
     p.code = detail!.out_goods_sn;
   }
+  const verifiedRowMatches = useCommitFallback
+    ? []
+    : matchCollectedSkuRows(table.headers, table.rows, facts.specs, captured);
   p.skus = useCommitFallback
     ? captured.map((c) => {
         if (!isRecord(c)) throw Error('后台规格响应结构不完整，未导出');
@@ -459,34 +464,15 @@ export function productFromPage(
           code: typeof c.out_sku_sn === 'string' ? c.out_sku_sn : '',
         };
       })
-    : table.rows.map((row) => {
-        const options = facts.specs.map((name: string) => {
-          const indexes = table.headers.flatMap((h, i) => (h === name ? [i] : []));
-          if (indexes.length !== 1 || !row.cells[indexes[0]].text)
-            throw Error('规格组合未能完整读取');
-          return { name, value: row.cells[indexes[0]].text };
-        });
-        const key = JSON.stringify(options);
-        if (combinations.has(key)) throw Error('后台存在重复规格组合，未导出');
-        combinations.add(key);
+    : table.rows.map((row, index) => {
+        const { options, responseIndex } = verifiedRowMatches[index];
         const groupValue = number(row.cells[group].value),
           singleValue = number(row.cells[single].value);
         let stockValue = row.cells[stock].value;
         let capturedCode = '';
         if (captured) {
-          const matches = captured.filter((s) => {
-            if (!isRecord(s) || !Array.isArray(s.spec) || s.spec.length !== options.length)
-              return false;
-            const specs = s.spec;
-            return options.every(
-              (o: any) =>
-                specs.filter((v: any) => v.parent_name === o.name && v.spec_name === o.value)
-                  .length === 1,
-            );
-          });
-          if (matches.length !== 1 || !isRecord(matches[0]))
-            throw Error('库存响应与页面规格未能唯一对应');
-          const c = matches[0];
+          const c = captured[responseIndex];
+          if (!isRecord(c)) throw Error('后台规格响应结构不完整，未导出');
           if (
             c.multi_price !== Math.round(Number(groupValue) * 100) ||
             c.price !== Math.round(Number(singleValue) * 100) ||
