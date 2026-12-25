@@ -85,8 +85,9 @@ export function AiImageStudio({ products, onCommitted, onNotice }: Props) {
   const [templateId, setTemplateId] = useState<AiImageTemplateId>('auto');
   const [style, setStyle] = useState<AiImageStyleId>('ecommerce');
   const [renderText, setRenderText] = useState(true);
-  const [mainCount, setMainCount] = useState(5);
-  const [detailCount, setDetailCount] = useState(4);
+  // ERP extension: default to one lead image plus five carousel images and six detail images.
+  const [mainCount, setMainCount] = useState(6);
+  const [detailCount, setDetailCount] = useState(6);
   const [tbThreeToFour, setTbThreeToFour] = useState(true);
   const [tbWhiteBg, setTbWhiteBg] = useState(true);
   const [tbUsp, setTbUsp] = useState(false);
