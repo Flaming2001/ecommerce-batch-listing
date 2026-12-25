@@ -10728,3 +10728,61 @@ dialog.modal[open],
 .picker-diff-foot .shop-rule-note.is-error {
   color: var(--bad);
 }
+
+/* ERP: permanent inline sections, separate from the original floating SKU help. */
+.erp-sku-panel {
+  display: block;
+  min-width: 0;
+  width: 100%;
+  margin: 8px 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 14px;
+  background: var(--surface);
+}
+.erp-sku-panel > summary {
+  cursor: pointer;
+  color: var(--primary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.erp-sku-panel[open] > summary {
+  margin-bottom: 12px;
+}
+.erp-sku-panel > p {
+  margin: 8px 0 12px;
+}
+.erp-sku-panel > .erp-sku-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+  align-items: start;
+  gap: 12px;
+  margin: 12px 0;
+}
+.erp-sku-planner > .erp-sku-fields {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+}
+.erp-sku-fields > div,
+.erp-sku-fields label {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+}
+.erp-sku-fields input,
+.erp-sku-fields select,
+.erp-sku-fields textarea {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.erp-sku-fields textarea {
+  resize: vertical;
+}
+.erp-sku-panel > .button + .button {
+  margin-left: 8px;
+}
+.erp-sku-panel > div:not(.erp-sku-fields) {
+  position: static;
+  margin-top: 12px;
+}
