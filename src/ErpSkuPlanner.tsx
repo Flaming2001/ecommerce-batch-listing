@@ -50,13 +50,13 @@ export function ErpSkuPlanner({
     setReview(false);
   };
   return (
-    <details className="sku-help">
+    <details className="erp-sku-panel erp-sku-planner">
       <summary>快速生成规格组合</summary>
       <p className="quiet-note">
         按实际可售选项填写，每行一个选项。双维度将生成全部组合，请删除不实际销售的组合。
         新组合的价格、库存、编码和规格图均留空，由商家确认后填写。
       </p>
-      <div className="sku-dimensions">
+      <div className="erp-sku-fields">
         {dimensions.map((dimension, index) => (
           <div key={index}>
             <label>
