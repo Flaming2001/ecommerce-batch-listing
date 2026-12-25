@@ -40,13 +40,13 @@ export function ErpPricingPanel({
   const sku = skus[index];
   const estimate = suggestion;
   return (
-    <details className="sku-help">
+    <details className="erp-sku-panel erp-sku-pricing">
       <summary>成本定价计算器（拼多多）</summary>
       <p>
         按实际采购成本、运费和其他固定成本估算售价。费率和目标利润率由你填写；费用未知请先核对。
         计算不包含未录入的推广、退货等成本。
       </p>
-      <div className="sku-dimensions">
+      <div className="erp-sku-fields">
         <label>
           目标规格
           <select
