@@ -1,5 +1,6 @@
 name: ERP Windows test build
-# Isolated V7.1 test installer: never publish a release, never overwrite the normal application.
+# Isolated V7.1 test installer: validate scroll and native clipboard on the installed build.
+# Never publish a release or overwrite the normal application.
 on:
   push:
     branches: [erp-dev]
