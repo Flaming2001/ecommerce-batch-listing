@@ -344,7 +344,7 @@ export class AiImageService {
       draft.brand = (input.productInfo.brand || '').trim() || '无品牌';
       const groupPrice = (input.productInfo.groupPrice || '').trim();
       const singlePrice = (input.productInfo.singlePrice || '').trim() || groupPrice;
-      const stock = (input.productInfo.stock || '').trim() || '100';
+      const stock = (input.productInfo.stock || '').trim();
       if (input.platform === 'pdd') {
         draft.shipping = draft.shipping || '48小时内发货';
         if (!draft.reference && singlePrice && /^\d+(\.\d{1,2})?$/.test(singlePrice)) {
