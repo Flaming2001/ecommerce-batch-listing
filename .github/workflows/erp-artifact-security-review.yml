@@ -1,0 +1,112 @@
+name: ERP artifact security review
+on:
+  push:
+    branches: [erp-dev]
+    paths:
+      - '.github/workflows/erp-artifact-security-review.yml'
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+env:
+  ARTIFACT_ID: '17888416822'
+  ARTIFACT_SHA256: '5d2f3e3a75b7ccdaed7dbb057f9a5ce8761bc785fd4ede6037d8b1dd22582ff1'
+jobs:
+  clamav:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Download original artifact without executing
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/erp-review"
+          cd "$RUNNER_TEMP/erp-review"
+          curl --fail --silent --show-error --location --retry 2 \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip" \
+            -o original.zip
+          echo "$ARTIFACT_SHA256  original.zip" | sha256sum --check
+          unzip -l original.zip
+      - name: Install and update ClamAV
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y clamav clamav-freshclam p7zip-full
+          sudo systemctl stop clamav-freshclam || true
+          sudo freshclam --stdout
+          clamscan --version
+      - name: Scan original ZIP and unpacked Windows installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/erp-review"
+          unzip -q original.zip -d archive
+          mkdir -p installer
+          shopt -s nullglob
+          exes=(archive/*.exe)
+          if [ "${#exes[@]}" -ne 1 ]; then
+            echo "Expected one installer, got ${#exes[@]}"
+            exit 2
+          fi
+          sha256sum "${exes[0]}"
+          7z x -y -oinstaller "${exes[0]}"
+          index=0
+          while IFS= read -r -d '' nested; do
+            index=$((index+1))
+            7z x -y "-oexpanded-$index" "$nested"
+          done < <(find installer -type f -iname '*.7z' -print0)
+          clamscan --recursive --infected --alert-exceeds-max=yes \
+            --max-filesize=1000M --max-scansize=1500M --max-recursion=30 --max-files=100000 .
+  microsoft-defender:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Download and verify original artifact without execution
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $review = Join-Path $env:RUNNER_TEMP 'erp-review'
+          New-Item -ItemType Directory -Path $review | Out-Null
+          $zip = Join-Path $review 'original.zip'
+          $uri = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/artifacts/$env:ARTIFACT_ID/zip"
+          curl.exe --fail --silent --show-error --location --retry 2 -H "Authorization: Bearer $env:GH_TOKEN" -H "Accept: application/vnd.github+json" $uri -o $zip
+          if ($LASTEXITCODE -ne 0) { throw 'Original artifact download failed' }
+          $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "Artifact SHA256: $actual"
+          if ($actual -ne $env:ARTIFACT_SHA256) { throw 'Artifact digest mismatch' }
+          Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $review archive)
+          $files = @(Get-ChildItem -Path (Join-Path $review archive) -Recurse -Filter '*.exe')
+          if ($files.Count -ne 1) { throw 'Expected exactly one installer' }
+          Get-FileHash -LiteralPath $files[0].FullName -Algorithm SHA256
+          Get-AuthenticodeSignature -LiteralPath $files[0].FullName | Select-Object Status, StatusMessage | Format-List
+      - name: Verify Defender is enabled and update signatures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $status = Get-MpComputerStatus
+          $status | Select-Object AMRunningMode, AMServiceEnabled, AntivirusEnabled, AntivirusSignatureVersion, AntivirusSignatureLastUpdated | Format-List
+          if (-not $status.AMServiceEnabled -or -not $status.AntivirusEnabled) { throw 'Defender scanning unavailable on this runner' }
+          Update-MpSignature
+          Get-MpComputerStatus | Select-Object AntivirusSignatureVersion, AntivirusSignatureLastUpdated | Format-List
+      - name: Perform Defender custom scan
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $review = Join-Path $env:RUNNER_TEMP 'erp-review'
+          $platform = Get-ChildItem -Path "$env:ProgramData\Microsoft\Windows Defender\Platform" -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          $scanner = if ($platform) { Join-Path $platform.FullName 'MpCmdRun.exe' } else { Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe' }
+          if (-not (Test-Path -LiteralPath $scanner)) { throw 'MpCmdRun unavailable' }
+          $started = Get-Date
+          & $scanner -Scan -ScanType 3 -File $review -DisableRemediation
+          $result = $LASTEXITCODE
+          Write-Host "Defender scan exit code: $result"
+          $detections = @(Get-MpThreatDetection | Where-Object { $_.InitialDetectionTime -ge $started -or ($_.Resources -join ' ') -like '*erp-review*' })
+          if ($detections.Count) { $detections | Format-List ThreatID, InitialDetectionTime, Resources; throw 'Defender reported detections' }
+          if ($result -ne 0) { throw "Defender custom scan did not return a clean success: $result" }
