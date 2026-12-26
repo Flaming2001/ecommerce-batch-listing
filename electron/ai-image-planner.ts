@@ -174,17 +174,17 @@ export function buildFallbackTitle(
 ): { title: string; shortTitle?: string } {
   const seed = (currentTitle || '').trim();
   const segments = extractPointsFromDescription(description);
-  const core = seed || segments.slice(0, 3).join(' ') || '品质精选好物';
+  const core = seed || segments.slice(0, 3).join(' ');
 
   if (platform === 'pdd') {
-    const title = truncateDisplayLength(seed ? core : `${core} 品质优选实惠装`, 60);
+    const title = truncateDisplayLength(core, 60);
     return { title };
   }
   if (platform === 'taobao') {
-    const title = truncateDisplayLength(seed ? core : `${core} 官方正品升级款`, 60);
+    const title = truncateDisplayLength(core, 60);
     return { title };
   }
-  const title = truncateDisplayLength(seed ? core : `${core} 居家常备好物推荐`, 60);
+  const title = truncateDisplayLength(core, 60);
   const shortTitle = truncateDisplayLength(segments[0] || core, 28);
   return { title, shortTitle };
 }
@@ -214,7 +214,7 @@ export async function generatePlatformTitles(
       {
         role: 'system',
         content:
-          '你是资深中国电商运营文案专家。根据产品说明，为指定电商平台各生成 1 条高点击、符合搜索习惯的商品标题（严格不超过 30 个汉字 / 60 字节，不含违禁极限词如“第一/最/绝对”）。如果包含 douyin，额外给出 15 字以内的导购短标题 shortTitle。严格输出纯 JSON 对象，键为平台 ID（pdd/taobao/douyin），值为 {"title":"...","shortTitle":"..."}，不要输出 markdown 代码块。',
+          '你是资深中国电商运营文案专家。根据产品说明，为指定电商平台各生成 1 条高点击、符合搜索习惯的商品标题（严格不超过 30 个汉字 / 60 字节，不含违禁极限词如“第一/最/绝对”）。只使用商品说明中已确认的事实，不新增未提供的性能、参数、续航、兼容性、认证、品牌授权、赠品或售后承诺；避免“官方”“旗舰”等未经资质确认的词。如果包含 douyin，额外给出 15 字以内的导购短标题 shortTitle。严格输出纯 JSON 对象，键为平台 ID（pdd/taobao/douyin），值为 {"title":"...","shortTitle":"..."}，不要输出 markdown 代码块。',
       },
       {
         role: 'user',
@@ -526,7 +526,7 @@ export async function planAiImageSlots(
         {
           role: 'system',
           content:
-            '你是资深中国电商视觉策划总监。请遵循「主体外观锁定 + 场景环境 + 商业布光 + 构图留白 + 平台风格」五要素公式，为每个图位输出中文画面短文案(copyText)与可直接用于生图模型的高质量提示词(prompt)。严格返回纯 JSON 数组，每项仅包含 id, copyText, prompt 三个字符串字段，不要输出 markdown 代码块。纯白底图(whiteBg)的 copyText 必须为空字符串且不能有任何文字水印。',
+            '你是资深中国电商视觉策划总监。请遵循「主体外观锁定 + 场景环境 + 商业布光 + 构图留白 + 平台风格」五要素公式，为每个图位输出中文画面短文案(copyText)与可直接用于生图模型的高质量提示词(prompt)。产品参数、卖点、认证和承诺只允许来自确认的产品说明，不得推测或添加；若资料不足可留空文案。严格返回纯 JSON 数组，每项仅包含 id, copyText, prompt 三个字符串字段，不要输出 markdown 代码块。纯白底图(whiteBg)的 copyText 必须为空字符串且不能有任何文字水印。',
         },
         {
           role: 'user',
