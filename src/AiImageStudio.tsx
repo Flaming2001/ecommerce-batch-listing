@@ -37,6 +37,7 @@ type StudioSlotState = AiImageSlotPlan & {
   status: 'planned' | 'generating' | 'done' | 'error';
   asset?: Asset;
   error?: string;
+  approved?: boolean;
   durationMs?: number;
 };
 
@@ -80,6 +81,7 @@ export function AiImageStudio({ products, onCommitted, onNotice }: Props) {
 
   // 可选：从商品库一键带入
   const [showLibraryPicker, setShowLibraryPicker] = useState(false);
+  const [constraints, setConstraints] = useState('');
   const [selectedProductId, setSelectedProductId] = useState('');
 
   // 默认已配好的高级选项（折叠隐藏，不打扰常规使用）
@@ -166,6 +168,7 @@ export function AiImageStudio({ products, onCommitted, onNotice }: Props) {
     const prod = products.find((p) => p.id === id);
     if (!prod) return;
     if ((slots.length || refAssets.length) && !window.confirm('载入这件商品会替换当前生图工作区的参考图、标题和分镜。已保存到资料库的商品不受影响。继续？')) return;
+    setConstraints('');
     setSelectedProductId(id);
     setSlots([]);
     setDrawerSlotId(null);
@@ -339,7 +342,7 @@ export function AiImageStudio({ products, onCommitted, onNotice }: Props) {
       return;
     }
     setSlots((prev) =>
-      prev.map((s) => (s.id === slot.id ? { ...s, status: 'generating', error: undefined } : s)),
+      prev.map((s) => (s.id === slot.id ? { ...s, status: 'generating', approved: false, error: undefined } : s)),
     );
     try {
       const res = await window.desktop.aiImageGenerateSlot({
@@ -353,7 +356,7 @@ export function AiImageStudio({ products, onCommitted, onNotice }: Props) {
           targetWidth: slot.targetWidth,
           targetHeight: slot.targetHeight,
           copyText: slot.copyText,
-          prompt: slot.prompt,
+          prompt: [slot.prompt, '严格保留实物比例、结构、按键位置、接口和颜色，禁止虚构功能或参数。', constraints.trim()].filter(Boolean).join('\n'),
           enabled: slot.enabled,
         },
         referenceAssetIds: orderedRefIds,
@@ -367,7 +370,7 @@ export function AiImageStudio({ products, onCommitted, onNotice }: Props) {
             ? {
                 ...s,
                 status: 'done',
-                asset: res.asset,
+                asset: res.asset, approved: false,
                 durationMs: res.durationMs,
                 error: undefined,
               }
@@ -476,6 +479,10 @@ export function AiImageStudio({ products, onCommitted, onNotice }: Props) {
   };
 
   const handleCommit = async () => {
+    if (slots.some(s => s.enabled && selectedPlatforms.includes(s.platform) && (s.status === 'generating' || (s.status === 'done' && s.asset && !s.approved)))) {
+      setError('请在「图片审核」中逐张核对已选成图，或取消勾选不采用的图片。');
+      return;
+    }
     const platformsWithImages = selectedPlatforms.filter((pf) =>
       slots.some((s) => s.platform === pf && s.enabled && s.status === 'done' && s.asset),
     );
@@ -685,6 +692,41 @@ export function AiImageStudio({ products, onCommitted, onNotice }: Props) {
                 <span>支持 PNG / JPG · 点击缩略图设主参考</span>
               </div>
             </div>
+            <details className="erp-review">
+              <summary>图片审核 · {slots.filter(s => s.approved).length} / {slots.length}</summary>
+              <label>实物一致性要求<textarea aria-label="实物一致性要求" rows={3} value={constraints} onChange={e => setConstraints(e.target.value)} /></label>
+              <button className="button" type="button" onClick={() => setConstraints('指环横向套在食指，面板贴合指节，拇指操作。保留开口环、四向键、中央播放暂停、左下电源、右下 M 和左上指示灯，不加滚轮。')}>指环佩戴预设</button>
+              <button type="button" className="button" disabled={planning || batchRunning || !!slots.length || !productDescription.trim()} onClick={() => {
+                const roles = ['产品全貌','核心卖点','使用场景','外观细节','操作展示','款式选择','功能总览','使用步骤','结构细节','适用范围','产品参数','购买须知'];
+                setSlots(roles.map((role,i): StudioSlotState => ({
+                  id: activePlatform + '_local_' + Date.now() + '_' + i, platform: activePlatform,
+                  group: i < 6 ? 'main' : 'detail', role, aspectRatio: i < 6 ? '1:1' : '3:4',
+                  targetWidth: 900, targetHeight: i < 6 ? 900 : 1200, copyText: '',
+                  prompt: role + '。仅使用以下已确认信息，缺失内容留空。\n' + productDescription.trim(),
+                  enabled: true, status: 'planned'
+                })));
+                setActiveTab('all');
+              }}>本地规划 6 + 6</button>
+              <p>当前平台生成分镜，不调用模型。核对实物、颜色、文字后再采用。</p>
+              {slots.map(s => <div key={s.id} data-review-slot={s.id} style={{paddingBlock:8,borderBottom:'1px solid #ddd'}}>
+                <strong>{platformMeta(s.platform).label} · {s.role}</strong>
+                {s.asset && <img alt={s.role} src={s.asset.url} style={{display:'block',width:'100%',maxHeight:220,objectFit:'contain'}} />}
+                <fieldset disabled={batchRunning || committing || planning || s.status === 'generating'} style={{border:0,padding:0}}>
+                  <button type="button" className="button" onClick={async () => {
+                    try {
+                      const asset = await window.desktop.aiImagePickLocalResult();
+                      if (asset) updateSlot(s.id,{asset,status:'done',approved:false,error:undefined});
+                    } catch (err) { setError(String(err)); }
+                  }}>{s.asset ? '替换' : '添加本地图'}</button>
+                  <button type="button" className="button" onClick={() => {
+                    if (s.asset && !window.confirm('从画布移除此图？')) return;
+                    setSlots(prev => prev.filter(x => x.id !== s.id));
+                    setDrawerSlotId(null);
+                  }}>移除</button>
+                  {s.status === 'done' && s.asset && <label><input type="checkbox" checked={!!s.approved} onChange={ev => updateSlot(s.id,{approved:ev.target.checked})}/>已核对</label>}
+                </fieldset>
+              </div>)}
+            </details>
             {refAssets.length ? (
               <div className="ai-ref-grid">
                 {refAssets.map((a) => {
@@ -1286,7 +1328,7 @@ export function AiImageStudio({ products, onCommitted, onNotice }: Props) {
                                   {slot.asset.width}×{slot.asset.height} ·{' '}
                                   {Math.round(slot.asset.bytes / 1024)}KB
                                 </span>
-                                <span className="ai-ok">合规</span>
+                                <span className="ai-ok">{slot.approved ? '已核对' : '待审核'}</span>
                               </>
                             ) : slot.error ? (
                               <span className="ai-slot-err" title={slot.error}>
@@ -1380,7 +1422,7 @@ export function AiImageStudio({ products, onCommitted, onNotice }: Props) {
               {totalReadyAll > 0 ? (
                 <span>
                   已选 {selectedPlatforms.map((p) => platformMeta(p).label).join(' + ')} · 已生成{' '}
-                  <strong>{totalReadyAll} 张合规图</strong>
+                  <strong>{totalReadyAll} 张成图</strong>
                 </span>
               ) : (
                 <span>

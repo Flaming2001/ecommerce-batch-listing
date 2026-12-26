@@ -231,6 +231,16 @@ async function main() {
     assert.ok(description.includes('黑白两色') && description.includes('四向按键'));
     assert.equal(await page.evaluate(async () => (await window.desktop.load()).tasks.length), 0);
     await screenshot('06-image-studio-facts');
+    const review = page.locator('.erp-review');
+    await review.locator('summary').click();
+    await review.getByText('指环佩戴预设').click();
+    assert.ok((await review.locator('textarea').inputValue()).includes('右下 M'));
+    await review.getByText('本地规划 6 + 6').click();
+    assert.equal(await review.locator('[data-review-slot]').count(),12);
+    await review.getByText('移除',{exact:true}).first().click();
+    assert.equal(await review.locator('[data-review-slot]').count(),11);
+    await screenshot('07-review');
+    await checkpoint('Local 6 + 6 storyboard, reference constraints and single slot removal');
     assert.deepEqual(pageErrors, []);
     assert.deepEqual(unexpectedDialogs, []);
     await checkpoint('Confirmed product facts carry into image studio, with no external model call');

@@ -4,7 +4,7 @@ import type { Product } from './types';
 import type { PlatformId } from './platforms';
 import { buildProductBrief, checkTitle, composeLocalTitle, titleUnits, MAX_PRODUCT_NAME_LENGTH, MAX_FACTS_LENGTH } from './erp-product-facts';
 
-type Patch = Partial<Pick<Product, 'title' | 'erpProductName' | 'erpProductFacts'>>;
+type Patch = Partial<Pick<Product, 'title' | 'erpProductName' | 'erpProductFacts' | 'skus'>>;
 
 const profiles: Record<string, string[]> = {
   '通用商品': ['型号', '颜色', '材质', '尺寸', '重量', '包装清单'],
@@ -95,6 +95,13 @@ export function ErpProductAssistant({ product, platform, disabled, onChange }: {
     }
   };
   const draft = planDraft(product);
+  const matches = product.skus.map(s => {
+    if (s.image) return '';
+    const label = (s.options?.length ? s.options.map(o => o.value.trim()) : [s.spec.trim()]);
+    if (!label.every(Boolean)) return '';
+    const keys = Object.keys(product.images).filter(k => product.images[k].name.replace(/\.[^.]+$/, '') === label.join('_'));
+    return keys.length === 1 ? keys[0] : '';
+  });
   const titleError = candidate ? checkTitle(candidate) : '';
   return (
     <details className="erp-sku-panel erp-product-assistant" open={!product.title || undefined}>
@@ -119,6 +126,11 @@ export function ErpProductAssistant({ product, platform, disabled, onChange }: {
         <h3>{product.title || product.erpProductName || '待填写标题'}</h3>
         <p>{product.category || '待选类目'} · {draft.rows.length} 个规格 · 总库存 {draft.total ?? '待补充'}</p>
         <p style={{whiteSpace:'pre-line'}}>{draft.facts.join('\n')}</p>
+        <p>图片文件名按规格顺序用下划线连接，如 黑色_标准版.jpg。只匹配商品内唯一同名图片，保留已有规格图。</p>
+        <button type="button" className="button" disabled={disabled || !matches.some(Boolean)} onClick={() => {
+          const list = matches.map((key,i) => key ? draft.rows[i].label + ' ← ' + product.images[key].name : '').filter(Boolean);
+          if (window.confirm('确认匹配规格图片？\\n' + list.join('\\n'))) onChange({skus:product.skus.map((s,i) => matches[i] ? {...s,image:matches[i]} : s)});
+        }}>匹配规格图（{matches.filter(Boolean).length}）</button>
         {draft.rows.map((r,i) => <p key={i}>{r.label}　拼单 ¥{r.group || '—'}　单买 ¥{r.single || '—'}　库存 {r.stock || '—'}</p>)}
         <p className="quiet-note">按当前资料模拟展示，尚未提交。图片仅检查是否关联，需另行核对内容。</p>
         <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,240px),1fr))',gap:8}}>
