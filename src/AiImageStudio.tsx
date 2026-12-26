@@ -20,6 +20,7 @@ import { AiImageProviderModal } from './AiImageProviderModal';
 import { PLATFORM_ORDER, platformMeta, type PlatformId } from './platforms';
 import { AI_IMAGE_TEMPLATE_LABELS, detectAiImageTemplate } from './ai-image-template';
 import { isDouyinProduct, isTaobaoProduct } from './domain';
+import { buildProductBrief } from './erp-product-facts';
 import type {
   AiImageCommitResult,
   AiImageSlotGroup,
@@ -94,7 +95,7 @@ export function AiImageStudio({ products, onCommitted, onNotice }: Props) {
   const [code, setCode] = useState('');
   const [spec, setSpec] = useState('');
   const [groupPrice, setGroupPrice] = useState('');
-  const [stock, setStock] = useState('100');
+  const [stock, setStock] = useState('');
 
   // 右侧画布状态
   const [canvasView, setCanvasView] = useState<'gallery' | 'storyboard'>('gallery');
@@ -161,40 +162,40 @@ export function AiImageStudio({ products, onCommitted, onNotice }: Props) {
   };
 
   const handleSelectLibraryProduct = (id: string) => {
-    setSelectedProductId(id);
+    if (batchRunning || planning || committing || generatingTitles || slots.some((slot) => slot.status === 'generating')) return;
     const prod = products.find((p) => p.id === id);
     if (!prod) return;
+    if ((slots.length || refAssets.length) && !window.confirm('载入这件商品会替换当前生图工作区的参考图、标题和分镜。已保存到资料库的商品不受影响。继续？')) return;
+    setSelectedProductId(id);
+    setSlots([]);
+    setDrawerSlotId(null);
+    setLightboxSlot(null);
+    setDouyinShortTitle(prod.shortTitle || '');
     const inferredPlatform: PlatformId = isDouyinProduct(prod)
       ? 'douyin'
       : isTaobaoProduct(prod)
         ? 'taobao'
         : 'pdd';
-    setSelectedPlatforms((prev) =>
-      prev.includes(inferredPlatform) ? prev : [...prev, inferredPlatform],
-    );
+    setSelectedPlatforms([inferredPlatform]);
     setActivePlatform(inferredPlatform);
-    setPlatformTitles((prev) => ({ ...prev, [inferredPlatform]: prod.title || '' }));
+    setPlatformTitles({ [inferredPlatform]: prod.title || '' });
     const descLines = [
-      prod.title,
-      prod.category ? `品类：${prod.category}` : '',
-      prod.brand && prod.brand !== '无品牌' ? `品牌：${prod.brand}` : '',
+      prod.erpProductName ? '' : prod.title,
+      buildProductBrief(prod),
       prod.skus[0]?.spec ? `规格：${prod.skus[0].spec}` : '',
-      prod.skus[0]?.group ? `售价：¥${prod.skus[0].group}` : '',
     ].filter(Boolean);
     setProductDescription(descLines.join('\n'));
     setCode(prod.code || '');
     setSpec(prod.skus[0]?.spec || '');
     setGroupPrice(prod.skus[0]?.group || '');
-    setStock(prod.skus[0]?.stock || '100');
+    setStock(prod.skus[0]?.stock || '');
 
     const existingMainAssets = prod.main
       .map((name) => prod.images[name])
       .filter((a): a is Asset => Boolean(a))
       .slice(0, 5);
-    if (existingMainAssets.length) {
-      setRefAssets(existingMainAssets);
-      setPrimaryRefId(existingMainAssets[0].id);
-    }
+    setRefAssets(existingMainAssets);
+    setPrimaryRefId(existingMainAssets[0]?.id || '');
     setShowLibraryPicker(false);
     setError('');
     onNotice(`已带入商品「${prod.code}」信息与主图作为参考`);
@@ -493,7 +494,9 @@ export function AiImageStudio({ products, onCommitted, onNotice }: Props) {
           (s) => s.platform === pf && s.enabled && s.status === 'done' && s.asset,
         );
         if (!pfSlots.length) continue;
-        const canUpdateExisting = Boolean(selectedProductId && platformsWithImages.length === 1);
+        const linkedProduct = products.find((p) => p.id === selectedProductId);
+        const linkedPlatform = linkedProduct && (isDouyinProduct(linkedProduct) ? 'douyin' : isTaobaoProduct(linkedProduct) ? 'taobao' : 'pdd');
+        const canUpdateExisting = Boolean(linkedProduct && linkedPlatform === pf && platformsWithImages.length === 1);
         const pfCode = code.trim()
           ? platformsWithImages.length > 1
             ? `${code.trim()}-${pf.toUpperCase()}`
@@ -937,7 +940,7 @@ export function AiImageStudio({ products, onCommitted, onNotice }: Props) {
                     <input
                       value={stock}
                       onChange={(e) => setStock(e.target.value)}
-                      placeholder="100"
+                      placeholder="按实际库存填写"
                     />
                   </label>
                 </div>
