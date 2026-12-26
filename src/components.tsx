@@ -50,6 +50,7 @@ import {
 import { accountKey, accountKind, normalizePddAccount } from './shop-account';
 import { rimDiameterLabel } from './pdd-rim';
 import { PictureEditor, SkuEditor } from './ProductEditors';
+import { ErpProductAssistant } from './ErpProductAssistant';
 import {
   DEFAULT_PLATFORM,
   PLATFORMS,
@@ -633,6 +634,13 @@ export function Recognition({
                   <h3>基本资料</h3>
                   <span>{p.source}</span>
                 </div>
+                <ErpProductAssistant
+                  key={`assistant-${p.id}`}
+                  product={p}
+                  platform={platformFor(p)}
+                  disabled={busy}
+                  onChange={(patch) => update((item) => ({ ...item, ...patch }))}
+                />
                 <div className="field-grid">
                   {fields.map(([key, label]) => (
                     <label
