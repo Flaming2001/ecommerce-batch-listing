@@ -206,6 +206,14 @@ async function main() {
       await reopenedAssistant.getByText('新品文案助手', { exact: true }).click();
     await value(reopenedAssistant.getByLabel('实际产品名称'), name);
     await value(reopenedAssistant.getByLabel('已确认的参数与卖点（每行一个）'), facts);
+    const preview = reopenedAssistant.locator('.erp-draft-preview');
+    await preview.locator('summary').click();
+    assert.equal(await preview.locator('[data-shot]').count(), 18);
+    assert.equal(await preview.locator('[data-shot="规格图"]').count(), 6);
+    assert.ok((await preview.innerText()).includes('型号：T01'));
+    assert.ok((await preview.innerText()).includes('33.34'));
+    await screenshot('05-draft-plan');
+    await checkpoint('Draft preview contains confirmed model, saved pricing and 12 + 6 image slots');
     await reopenedEditor.getByRole('tab', { name: /规格与价格/ }).click();
     assert.equal(await reopenedEditor.locator('.sku-grid tbody tr').count(), 6);
     await value(reopenedEditor.getByLabel('组合 1 拼单价（元）'), '33.34');

@@ -1,3 +1,4 @@
+import { planDraft } from './erp-draft-plan';
 import { useState } from 'react';
 import type { Product } from './types';
 import type { PlatformId } from './platforms';
@@ -93,6 +94,7 @@ export function ErpProductAssistant({ product, platform, disabled, onChange }: {
       setWorking(false);
     }
   };
+  const draft = planDraft(product);
   const titleError = candidate ? checkTitle(candidate) : '';
   return (
     <details className="erp-sku-panel erp-product-assistant" open={!product.title || undefined}>
@@ -112,6 +114,20 @@ export function ErpProductAssistant({ product, platform, disabled, onChange }: {
             onChange={(e) => { reset(); onChange({ erpProductFacts: e.target.value }); }} />
         </label>
       </div>
+      <details style={{marginBlock:12}} className="erp-draft-preview">
+        <summary>草稿预览与图片规划 · {draft.shots.length} 个图位</summary>
+        <h3>{product.title || product.erpProductName || '待填写标题'}</h3>
+        <p>{product.category || '待选类目'} · {draft.rows.length} 个规格 · 总库存 {draft.total ?? '待补充'}</p>
+        <p style={{whiteSpace:'pre-line'}}>{draft.facts.join('\n')}</p>
+        {draft.rows.map((r,i) => <p key={i}>{r.label}　拼单 ¥{r.group || '—'}　单买 ¥{r.single || '—'}　库存 {r.stock || '—'}</p>)}
+        <p className="quiet-note">按当前资料模拟展示，尚未提交。图片仅检查是否关联，需另行核对内容。</p>
+        <div style={{display:'grid',gridTemplateColumns:'repeat(auto-fit,minmax(min(100%,240px),1fr))',gap:8}}>
+          {draft.shots.map((shot,i) => <div key={i} data-shot={shot.slot} style={{border:'1px solid #ddd',padding:10,borderRadius:8,overflowWrap:'anywhere'}}>
+            <small>{shot.slot} · {shot.ready ? '已关联' : '待补图'}</small>
+            <div>{shot.subject}</div>
+          </div>)}
+        </div>
+      </details>
       <ParameterFields facts={product.erpProductFacts || ''} disabled={disabled || working} update={next => {
         if (next.length > MAX_FACTS_LENGTH) {
           setError('参数与卖点合计不能超过 ' + MAX_FACTS_LENGTH + ' 个字符，请先精简。');
