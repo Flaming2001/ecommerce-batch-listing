@@ -91,20 +91,23 @@ protocol.registerSchemesAsPrivileged([
     privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true },
   },
 ]);
-// Keep Electron's existing identity for user data and saved shop credentials.
-app.setName('商品运营台');
+// Test installers have their own application identity and must never use the upstream update feed.
+const erpTestBuild = app.isPackaged && JSON.parse(fs.readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf8')).goodsErpTest === true;
+app.setName(erpTestBuild ? '商品运营台 ERP 测试版' : '商品运营台');
 const apiDraftPreview =
   app.isPackaged &&
   JSON.parse(fs.readFileSync(path.join(app.getAppPath(), 'package.json'), 'utf8'))
     .goodsApiDraftPreview === true;
 if (process.env.GOODS_WORKSPACE_DATA_DIR)
   app.setPath('userData', path.resolve(process.env.GOODS_WORKSPACE_DATA_DIR));
+else if (erpTestBuild)
+  app.setPath('userData', path.join(app.getPath('appData'), '商品运营台-ERP测试'));
 else if (apiDraftPreview)
   app.setPath('userData', path.join(app.getPath('appData'), '商品运营台-API试用'));
-// Unpackaged CI only. Never activate this mode in an installed application.
+// Only unpackaged source or the explicitly isolated ERP test build may enter CI mode.
 // A separate user-data directory is mandatory; no real shop or provider actions are permitted.
 const offlineCi =
-  !app.isPackaged &&
+  (!app.isPackaged || erpTestBuild) &&
   process.env.CI === 'true' &&
   process.env.GITHUB_ACTIONS === 'true' &&
   process.env.GOODS_WORKSPACE_OFFLINE_CI === '1' &&
@@ -383,7 +386,7 @@ async function createWindow() {
     height: 900,
     minWidth: 1024,
     minHeight: 680,
-    title: apiDraftPreview ? '电商批量上架助手 · API试用版' : '电商批量上架助手',
+    title: erpTestBuild ? '电商批量上架助手 · ERP测试版' : apiDraftPreview ? '电商批量上架助手 · API试用版' : '电商批量上架助手',
     icon: resource('icon.png'),
     backgroundColor: '#f5f5f6',
     autoHideMenuBar: true,
@@ -403,7 +406,7 @@ async function createWindow() {
       callback({ cancel: /^(https?|wss?):/i.test(details.url) });
     });
   }
-  if (apiDraftPreview) window.on('page-title-updated', (event) => event.preventDefault());
+  if (apiDraftPreview || erpTestBuild) window.on('page-title-updated', (event) => event.preventDefault());
   window.webContents.on('will-navigate', (event) => event.preventDefault());
   window.webContents.session.setPermissionRequestHandler((_webContents, _permission, callback) =>
     callback(false),
@@ -427,7 +430,7 @@ else {
     .whenReady()
     .then(async () => {
       app.setAboutPanelOptions({ applicationName: '电商批量上架助手' });
-      if (!offlineCi)
+      if (!offlineCi && !erpTestBuild)
         await acknowledgeAutomaticInstall(
           path.join(app.getPath('userData'), 'updates'),
           app.getVersion(),
@@ -565,10 +568,14 @@ else {
         fs.readFileSync(resource('release-notes.txt'), 'utf8').trim(),
       );
       handler('updates:state', () => updater.state);
-      handler('updates:check', () => updater.check());
-      handler('updates:download', () => updater.download());
+      const requireUpdateChannel = () => {
+        if (erpTestBuild) throw Error('ERP 测试版不连接原版更新渠道，请从项目测试记录获取经过验证的新版本。');
+      };
+      handler('updates:check', () => { requireUpdateChannel(); return updater.check(); });
+      handler('updates:download', () => { requireUpdateChannel(); return updater.download(); });
       handler('updates:cancel', () => updater.cancel());
       const guardUpdate = () => {
+        requireUpdateChannel();
         if (
           runner.isActive ||
           agent.busy ||
@@ -2232,6 +2239,10 @@ else {
       if (offlineCi) return;
       // 首次安装/版本变化后自动自检：环境不合格先告诉人，别等任务跑一半才失败。
       setTimeout(() => void autoEnvCheck(), 1500);
+      if (erpTestBuild) {
+        app.on('activate', () => { if (!window) void createWindow(); });
+        return;
+      }
       await acknowledgeAutomaticInstall(
         path.join(app.getPath('userData'), 'updates'),
         app.getVersion(),

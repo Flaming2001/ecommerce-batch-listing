@@ -41,8 +41,8 @@ async function start() {
   for (const key of ['GOODS_DEV_URL', 'ELECTRON_RUN_AS_NODE', 'GH_TOKEN', 'GITHUB_TOKEN'])
     delete env[key];
   app = await electron.launch({
-    executablePath: require('electron'),
-    args: [root],
+    executablePath: process.env.GOODS_ERP_TEST_EXECUTABLE || require('electron'),
+    args: process.env.GOODS_ERP_TEST_EXECUTABLE ? [] : [root],
     cwd: root,
     env,
     timeout: 60000,
@@ -61,7 +61,7 @@ async function start() {
   });
   await page.getByRole('button', { name: '新建商品', exact: true }).waitFor();
   const pathCheck = await app.evaluate(({ app }) => ({ packaged: app.isPackaged, data: app.getPath('userData') }));
-  assert.equal(pathCheck.packaged, false);
+  assert.equal(pathCheck.packaged, !!process.env.GOODS_ERP_TEST_EXECUTABLE);
   assert.equal(path.resolve(pathCheck.data), path.resolve(dataDir));
   const state = await page.evaluate(() => window.desktop.load());
   assert.equal(state.shops.length, 0);

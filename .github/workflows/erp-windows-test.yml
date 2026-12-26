@@ -1,42 +1,102 @@
 name: ERP Windows test build
-# Test 03: merchant-confirmed product facts and title assistant
-
+# Isolated V7 test installer: never publish a release, never overwrite the normal application.
 on:
   push:
     branches: [erp-dev]
     paths:
       - '.github/workflows/erp-windows-test.yml'
   workflow_dispatch:
-
 permissions:
   contents: read
-
 concurrency:
   group: erp-windows-test-${{ github.ref }}
   cancel-in-progress: true
-
 jobs:
   build:
     if: github.ref == 'refs/heads/erp-dev'
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24.19.0
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
+      - name: Configure separate ERP installer identity
+        run: node scripts/erp-test-package.cjs
       - run: pnpm build
-      - run: pnpm exec electron-builder --win nsis --x64 --publish never
-      - uses: actions/upload-artifact@v4
+      - name: Build V7 unsigned test installer
+        run: pnpm exec electron-builder --win nsis --x64 --publish never
+      - name: Verify packaged payload matches source
+        shell: pwsh
+        run: |
+          node scripts/verify-package.cjs release/erp-v7/win-unpacked/resources
+          if ($LASTEXITCODE -ne 0) { throw 'Resource check failed' }
+      - name: Defender scan of exact installer and unpacked payload before execution
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = (Resolve-Path release/erp-v7).Path
+          $installer = Join-Path $out 'ERP-Windows-V7-Test.exe'
+          if (-not (Test-Path -LiteralPath $installer)) { throw 'Installer missing' }
+          $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          $signature = Get-AuthenticodeSignature -LiteralPath $installer
+          $signature | Select-Object Status, StatusMessage | Format-List
+          $status = Get-MpComputerStatus
+          $status | Select-Object AMRunningMode, AMServiceEnabled, AntivirusEnabled, AntivirusSignatureVersion, AntivirusSignatureLastUpdated | Format-List
+          if (-not $status.AMServiceEnabled -or -not $status.AntivirusEnabled) { throw 'Defender unavailable' }
+          if (-not $status.AntivirusSignatureLastUpdated -or ((Get-Date) - $status.AntivirusSignatureLastUpdated).TotalHours -gt 48) { throw 'Defender signatures missing or older than 48 hours' }
+          $platform = Get-ChildItem -Path "$env:ProgramData\Microsoft\Windows Defender\Platform" -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          $scanner = if ($platform) { Join-Path $platform.FullName 'MpCmdRun.exe' } else { Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe' }
+          $started = Get-Date
+          & $scanner -Scan -ScanType 3 -File $out -DisableRemediation
+          $result = $LASTEXITCODE
+          $detections = @(Get-MpThreatDetection | Where-Object { $_.InitialDetectionTime -ge $started -or ($_.Resources -join ' ') -like '*erp-v7*' })
+          if ($result -ne 0 -or $detections.Count) { throw 'Defender scan did not return clean success' }
+          if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant() -ne $hash) { throw 'Installer changed during scan' }
+          New-Item -ItemType Directory -Force verification/erp-cloud-ui | Out-Null
+          [ordered]@{ sha256 = $hash; signatureStatus = $signature.Status.ToString(); defenderExitCode = $result; detections = $detections.Count; antivirusSignatures = $status.AntivirusSignatureVersion; commit = $env:GITHUB_SHA; scannedAt = (Get-Date).ToUniversalTime().ToString('o') } | ConvertTo-Json | Set-Content -Encoding utf8 verification/erp-cloud-ui/installer.json
+          Write-Host "Installer SHA256: $hash"
+      - name: Install and test offline on disposable Windows runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $target = Join-Path $env:RUNNER_TEMP 'erp-v7-install'
+          $env:GOODS_WORKSPACE_OFFLINE_CI = '1'
+          $env:GOODS_WORKSPACE_DATA_DIR = Join-Path $env:RUNNER_TEMP 'erp-v7-installer-data'
+          $installer = (Resolve-Path release/erp-v7/ERP-Windows-V7-Test.exe).Path
+          $proc = Start-Process -FilePath $installer -ArgumentList @('/S', "/D=$target") -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Installer failed: $($proc.ExitCode)" }
+          $env:GOODS_ERP_TEST_EXECUTABLE = Join-Path $target 'GoodsWorkspace ERP Test.exe'
+          if (-not (Test-Path -LiteralPath $env:GOODS_ERP_TEST_EXECUTABLE)) { throw 'Installed application not found' }
+          node scripts/verify-package.cjs (Join-Path $target resources)
+          if ($LASTEXITCODE -ne 0) { throw 'Installed files verification failed' }
+          node scripts/erp-cloud-ui.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Installed desktop validation failed' }
+      - name: Upload installer only after all checks succeed
+        uses: actions/upload-artifact@v4
         with:
-          name: ERP-Windows-Test-03
-          path: release/*/GoodsWorkspace-*-win-x64.exe
+          name: ERP-Windows-V7-Test
+          path: |
+            release/erp-v7/ERP-Windows-V7-Test.exe
+            verification/erp-cloud-ui/installer.json
           if-no-files-found: error
+          retention-days: 7
+      - name: Upload logs and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ERP-V7-Installer-Validation
+          path: |
+            verification/erp-cloud-ui/*.json
+            verification/erp-cloud-ui/*.png
+          if-no-files-found: warn
           retention-days: 7
