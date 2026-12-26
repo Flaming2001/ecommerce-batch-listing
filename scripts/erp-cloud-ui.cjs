@@ -104,7 +104,7 @@ async function main() {
     await assistant.getByLabel('实际产品名称', { exact: true }).fill(name);
     await assistant.getByLabel('已确认的参数与卖点（每行一个）', { exact: true }).fill(facts);
     await assistant.getByRole('button', { name: '本地组合标题', exact: true }).click();
-    const candidate = assistant.getByLabel('建议标题（可编辑）', { exact: true });
+    const candidate = assistant.locator('.erp-title-review textarea');
     await value(candidate, title);
     await value(editor.getByLabel('商品标题', { exact: true }), '');
     await candidate.fill('官方测试');
@@ -121,7 +121,7 @@ async function main() {
     await planner.getByLabel('规格1名称', { exact: true }).fill('颜色');
     await planner.getByLabel('规格1选项（每行一个）', { exact: true }).fill('黑色\n白色');
     await planner.getByRole('button', { name: '三档套餐预设' }).click();
-    await value(planner.getByLabel('规格2选项（每行一个）', { exact: true }), '基础版\n标准版\n至臻版');
+    await value(planner.locator('textarea').nth(1), '基础版\n标准版\n至臻版');
     await planner.getByRole('button', { name: '预览组合' }).click();
     await planner.getByText(/共 6 个组合/).waitFor();
     await planner.getByRole('button', { name: '应用规格组合' }).click();
