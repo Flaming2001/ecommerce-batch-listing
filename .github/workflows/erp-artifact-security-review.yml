@@ -47,8 +47,7 @@ jobs:
           cd "$RUNNER_TEMP/erp-review"
           unzip -q original.zip -d archive
           mkdir -p installer
-          shopt -s nullglob
-          exes=(archive/*.exe)
+          mapfile -d '' exes < <(find archive -type f -iname '*.exe' -print0)
           if [ "${#exes[@]}" -ne 1 ]; then
             echo "Expected one installer, got ${#exes[@]}"
             exit 2
@@ -93,8 +92,10 @@ jobs:
           $status = Get-MpComputerStatus
           $status | Select-Object AMRunningMode, AMServiceEnabled, AntivirusEnabled, AntivirusSignatureVersion, AntivirusSignatureLastUpdated | Format-List
           if (-not $status.AMServiceEnabled -or -not $status.AntivirusEnabled) { throw 'Defender scanning unavailable on this runner' }
-          Update-MpSignature
-          Get-MpComputerStatus | Select-Object AntivirusSignatureVersion, AntivirusSignatureLastUpdated | Format-List
+          try { Update-MpSignature } catch { Write-Warning "Virus signature update unavailable: $_" }
+          $current = Get-MpComputerStatus
+          $current | Select-Object AntivirusSignatureVersion, AntivirusSignatureLastUpdated | Format-List
+          if (-not $current.AntivirusSignatureLastUpdated -or ((Get-Date) - $current.AntivirusSignatureLastUpdated).TotalHours -gt 48) { throw 'Defender signatures are missing or older than 48 hours' }
       - name: Perform Defender custom scan
         shell: pwsh
         run: |
