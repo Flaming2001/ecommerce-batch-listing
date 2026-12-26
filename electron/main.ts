@@ -101,6 +101,25 @@ if (process.env.GOODS_WORKSPACE_DATA_DIR)
   app.setPath('userData', path.resolve(process.env.GOODS_WORKSPACE_DATA_DIR));
 else if (apiDraftPreview)
   app.setPath('userData', path.join(app.getPath('appData'), '商品运营台-API试用'));
+// Unpackaged CI only. Never activate this mode in an installed application.
+// A separate user-data directory is mandatory; no real shop or provider actions are permitted.
+const offlineCi =
+  !app.isPackaged &&
+  process.env.CI === 'true' &&
+  process.env.GITHUB_ACTIONS === 'true' &&
+  process.env.GOODS_WORKSPACE_OFFLINE_CI === '1' &&
+  !!process.env.GOODS_WORKSPACE_DATA_DIR;
+const offlineCiIpc = new Set([
+  'workspace:load',
+  'products:save',
+  'products:remove',
+  'updates:state',
+  'browser:connection',
+  'bitbrowser:list',
+  'collection:state',
+  'aiImage:configGet',
+]);
+if (offlineCi) app.commandLine.appendSwitch('disable-background-networking');
 let window: BrowserWindow | null = null;
 let store: Store;
 let encryptionAvailable = false;
@@ -235,6 +254,8 @@ function handler(name: string, fn: (input: any) => any, mutation = false) {
       event.senderFrame !== window.webContents.mainFrame
     )
       return { ok: false, error: '调用来源不正确' };
+    if (offlineCi && !offlineCiIpc.has(name))
+      return { ok: false, error: '离线自动测试禁止此操作' };
     const run = async () => {
       try {
         if (installingUpdate) throw Error('正在打开更新安装包，请稍候');
@@ -377,6 +398,11 @@ async function createWindow() {
     },
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  if (offlineCi) {
+    window.webContents.session.webRequest.onBeforeRequest((details, callback) => {
+      callback({ cancel: /^(https?|wss?):/i.test(details.url) });
+    });
+  }
   if (apiDraftPreview) window.on('page-title-updated', (event) => event.preventDefault());
   window.webContents.on('will-navigate', (event) => event.preventDefault());
   window.webContents.session.setPermissionRequestHandler((_webContents, _permission, callback) =>
@@ -401,17 +427,20 @@ else {
     .whenReady()
     .then(async () => {
       app.setAboutPanelOptions({ applicationName: '电商批量上架助手' });
-      await acknowledgeAutomaticInstall(
-        path.join(app.getPath('userData'), 'updates'),
-        app.getVersion(),
-        app.getPath('exe'),
-        false,
-      );
+      if (!offlineCi)
+        await acknowledgeAutomaticInstall(
+          path.join(app.getPath('userData'), 'updates'),
+          app.getVersion(),
+          app.getPath('exe'),
+          false,
+        );
       store = await Store.open(app.getPath('userData'));
+      if (offlineCi && (store.all('shops').length || store.all('tasks').length))
+        throw Error('离线自动测试只允许无店铺与执行记录的隔离资料库');
       // 二进制放到用户数据目录（按内容哈希分目录），App 更新不会碰正在运行的进程。
-      const bridgeRoot = await stageBridgeRuntime(resource(), app.getPath('userData')).catch(() =>
-        resource(),
-      );
+      const bridgeRoot = offlineCi
+        ? resource()
+        : await stageBridgeRuntime(resource(), app.getPath('userData')).catch(() => resource());
       const bridgeSetup = new BridgeSetup(bridgeRoot);
       const requireBrowser = async (platform: unknown = DEFAULT_PLATFORM, shop?: Shop) => {
         if (shop?.browserProfile?.provider === 'bitbrowser') {
@@ -807,7 +836,16 @@ else {
         },
         true,
       );
-      handler('browser:connection', () => bridgeSetup.start());
+      handler('browser:connection', () =>
+        offlineCi
+          ? {
+              state: 'service_unavailable',
+              message: '离线自动测试：不启动浏览器桥接',
+              httpAddress: 'http://127.0.0.1:10086',
+              wsAddress: 'ws://127.0.0.1:10086/ws',
+            }
+          : bridgeSetup.start(),
+      );
       // 更新后旧守护进程常与新扩展版本不一致，这里一键重启（只动本机服务，不碰用户扩展）。
       handler('browser:repair', () => bridgeSetup.repair(), true);
       handler('env:check', () => envReport());
@@ -1246,6 +1284,13 @@ else {
         true,
       );
       handler('bitbrowser:list', async (rawApiUrl?: unknown) => {
+        if (offlineCi)
+          return {
+            available: false,
+            message: '离线自动测试：不连接比特浏览器',
+            apiUrl: 'http://127.0.0.1:54345',
+            profiles: [],
+          };
         const apiUrl =
           typeof rawApiUrl === 'string' && rawApiUrl.trim() ? rawApiUrl.trim() : undefined;
         try {
@@ -2115,7 +2160,7 @@ else {
           },
         },
       });
-      await mcpServer.init();
+      if (!offlineCi) await mcpServer.init();
       handler('mcp:status', () => mcpServer.status());
       handler('mcp:update', (input: { enabled?: boolean; port?: number; rotateToken?: boolean }) =>
         mcpServer.update(input || {}),
@@ -2184,6 +2229,7 @@ else {
         ]),
       );
       await createWindow();
+      if (offlineCi) return;
       // 首次安装/版本变化后自动自检：环境不合格先告诉人，别等任务跑一半才失败。
       setTimeout(() => void autoEnvCheck(), 1500);
       await acknowledgeAutomaticInstall(

@@ -1,0 +1,84 @@
+name: ERP cloud Windows validation
+on:
+  push:
+    branches: [erp-dev]
+    paths:
+      - '.github/workflows/erp-cloud-validation.yml'
+      - 'electron/**'
+      - 'src/**'
+      - 'scripts/**'
+      - 'tests/**'
+      - 'resources/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - 'tsconfig*.json'
+      - 'vite.config.*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: erp-cloud-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/erp-dev'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24.19.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+      - name: Exercise real Electron UI and persistence with fictional data
+        run: node scripts/erp-cloud-ui.cjs
+      - name: Build unpacked Windows application (no installer or release)
+        run: pnpm exec electron-builder --win --dir --x64 --publish never
+      - name: Validate packaged resources against source
+        shell: pwsh
+        run: |
+          $out = (Get-Content package.json -Raw | ConvertFrom-Json).build.directories.output
+          node scripts/verify-package.cjs (Join-Path $out 'win-unpacked/resources')
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged resource verification failed' }
+      - name: Defender scan of new unpacked payload (no execution)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $out = (Get-Content package.json -Raw | ConvertFrom-Json).build.directories.output
+          $payload = (Resolve-Path (Join-Path $out 'win-unpacked')).Path
+          $status = Get-MpComputerStatus
+          $status | Select-Object AMRunningMode, AMServiceEnabled, AntivirusEnabled, AntivirusSignatureVersion, AntivirusSignatureLastUpdated | Format-List
+          if (-not $status.AMServiceEnabled -or -not $status.AntivirusEnabled) { throw 'Defender unavailable' }
+          if (-not $status.AntivirusSignatureLastUpdated -or ((Get-Date) - $status.AntivirusSignatureLastUpdated).TotalHours -gt 48) { throw 'Defender signatures missing or older than 48 hours' }
+          $platform = Get-ChildItem -Path "$env:ProgramData\Microsoft\Windows Defender\Platform" -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          $scanner = if ($platform) { Join-Path $platform.FullName 'MpCmdRun.exe' } else { Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe' }
+          if (-not (Test-Path -LiteralPath $scanner)) { throw 'Defender scanner missing' }
+          $started = Get-Date
+          & $scanner -Scan -ScanType 3 -File $payload -DisableRemediation
+          $result = $LASTEXITCODE
+          $detections = @(Get-MpThreatDetection | Where-Object { $_.InitialDetectionTime -ge $started -or ($_.Resources -join ' ') -like '*win-unpacked*' })
+          [ordered]@{ exitCode = $result; detections = $detections.Count; signature = $status.AntivirusSignatureVersion; scannedAt = (Get-Date).ToUniversalTime().ToString('o'); scope = 'new unpacked payload; no installer' } | ConvertTo-Json | Set-Content -Encoding utf8 verification/erp-cloud-ui/defender.json
+          if ($result -ne 0 -or $detections.Count) { throw 'Defender scan did not return a clean success' }
+      - name: Upload validation evidence only (not executables or database)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ERP-Cloud-Validation-Report
+          path: |
+            verification/erp-cloud-ui/*.png
+            verification/erp-cloud-ui/*.json
+            verification/*/构建一致性.json
+          if-no-files-found: warn
+          retention-days: 7
