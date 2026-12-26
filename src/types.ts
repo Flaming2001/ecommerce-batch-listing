@@ -86,6 +86,9 @@ export type Product = {
   id: string;
   code: string;
   title: string;
+  /** Local merchant-confirmed product facts, reused as the AI image brief. */
+  erpProductName?: string;
+  erpProductFacts?: string;
   category: string;
   brand: string;
   material: string;
