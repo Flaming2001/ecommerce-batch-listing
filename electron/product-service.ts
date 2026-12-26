@@ -54,6 +54,12 @@ export function sanitizeProducts(
         throw new Error(`商品字段「${key}」内容不正确`);
       p[key] = raw[key].trim();
     }
+    for (const [key, limit] of [['erpProductName', 120], ['erpProductFacts', 2000]] as const) {
+      if (raw[key] === undefined || raw[key] === null) continue;
+      if (typeof raw[key] !== 'string' || raw[key].length > limit)
+        throw new Error(`商品字段「${key}」内容不正确`);
+      p[key] = raw[key].trim();
+    }
     if (typeof raw.shopId === 'string' && raw.shopId.length <= 128 && raw.shopId.trim())
       p.shopId = raw.shopId.trim();
     if (raw.videoId !== undefined) {
