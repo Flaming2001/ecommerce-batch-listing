@@ -85,17 +85,15 @@ jobs:
           if ($files.Count -ne 1) { throw 'Expected exactly one installer' }
           Get-FileHash -LiteralPath $files[0].FullName -Algorithm SHA256
           Get-AuthenticodeSignature -LiteralPath $files[0].FullName | Select-Object Status, StatusMessage | Format-List
-      - name: Verify Defender is enabled and update signatures
+      - name: Verify Defender is enabled and signatures are recent
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $status = Get-MpComputerStatus
           $status | Select-Object AMRunningMode, AMServiceEnabled, AntivirusEnabled, AntivirusSignatureVersion, AntivirusSignatureLastUpdated | Format-List
           if (-not $status.AMServiceEnabled -or -not $status.AntivirusEnabled) { throw 'Defender scanning unavailable on this runner' }
-          try { Update-MpSignature } catch { Write-Warning "Virus signature update unavailable: $_" }
-          $current = Get-MpComputerStatus
-          $current | Select-Object AntivirusSignatureVersion, AntivirusSignatureLastUpdated | Format-List
-          if (-not $current.AntivirusSignatureLastUpdated -or ((Get-Date) - $current.AntivirusSignatureLastUpdated).TotalHours -gt 48) { throw 'Defender signatures are missing or older than 48 hours' }
+          if (-not $status.AntivirusSignatureLastUpdated -or ((Get-Date) - $status.AntivirusSignatureLastUpdated).TotalHours -gt 48) { throw 'Defender signatures are missing or older than 48 hours' }
+          Write-Host "Using the runner current signature database; prior update RPC failed."
       - name: Perform Defender custom scan
         shell: pwsh
         run: |
