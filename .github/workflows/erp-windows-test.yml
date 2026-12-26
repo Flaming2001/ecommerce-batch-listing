@@ -1,5 +1,5 @@
 name: ERP Windows test build
-# Test 02b: inline SKU and pricing panel layout
+# Test 03: merchant-confirmed product facts and title assistant
 
 on:
   push:
@@ -36,7 +36,7 @@ jobs:
       - run: pnpm exec electron-builder --win nsis --x64 --publish never
       - uses: actions/upload-artifact@v4
         with:
-          name: ERP-Windows-Test-02b
+          name: ERP-Windows-Test-03
           path: release/*/GoodsWorkspace-*-win-x64.exe
           if-no-files-found: error
           retention-days: 7
