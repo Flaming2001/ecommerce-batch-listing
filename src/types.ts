@@ -592,6 +592,7 @@ export interface DesktopApi {
   probeDouyinVisibleBrand(shopId: string): Promise<DouyinBrandProbeResult>;
   /** 本机运行环境自检：系统版本、缩放、磁盘、浏览器、连接服务。 */
   checkEnvironment(): Promise<EnvCheckReport>;
+  copyEnvironmentReport(text: string): Promise<void>;
   /** 在临时目录里跑隔离测试：零网络、不碰真实资料库。 */
   runSandboxTests(): Promise<SandboxReport>;
   /** 真店只读校验：只 GET 后台接口，不写任何数据（需要登录态）。 */

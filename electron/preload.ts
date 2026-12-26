@@ -82,6 +82,7 @@ const api: DesktopApi = {
   installTemplates: (productId) => call('shops:install-templates', productId),
   probeDouyinVisibleBrand: (shopId) => call('douyin:probe-visible-brand', { shopId }),
   checkEnvironment: () => call('env:check'),
+  copyEnvironmentReport: (text) => call('env:copy-report', text),
   runSandboxTests: () => call('test:sandbox'),
   runLiveReadCheck: (shopId: string) => call('test:sandbox-live', shopId),
   runIdentityGuardCheck: (shopId: string) => call('test:sandbox-identity', shopId),

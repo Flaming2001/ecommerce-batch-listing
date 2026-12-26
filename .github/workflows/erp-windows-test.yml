@@ -1,5 +1,5 @@
 name: ERP Windows test build
-# Isolated V7 test installer: never publish a release, never overwrite the normal application.
+# Isolated V7.1 test installer: never publish a release, never overwrite the normal application.
 on:
   push:
     branches: [erp-dev]
@@ -33,7 +33,7 @@ jobs:
       - name: Configure separate ERP installer identity
         run: node scripts/erp-test-package.cjs
       - run: pnpm build
-      - name: Build V7 unsigned test installer
+      - name: Build V7.1 unsigned test installer
         run: pnpm exec electron-builder --win nsis --x64 --publish never
       - name: Verify packaged payload matches source
         shell: pwsh
@@ -45,7 +45,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $out = (Resolve-Path release/erp-v7).Path
-          $installer = Join-Path $out 'ERP-Windows-V7-Test.exe'
+          $installer = Join-Path $out 'ERP-Windows-V7.1-Test.exe'
           if (-not (Test-Path -LiteralPath $installer)) { throw 'Installer missing' }
           $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
           $signature = Get-AuthenticodeSignature -LiteralPath $installer
@@ -69,10 +69,10 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $target = Join-Path $env:RUNNER_TEMP 'erp-v7-install'
+          $target = Join-Path $env:RUNNER_TEMP 'erp-v7-1-install'
           $env:GOODS_WORKSPACE_OFFLINE_CI = '1'
-          $env:GOODS_WORKSPACE_DATA_DIR = Join-Path $env:RUNNER_TEMP 'erp-v7-installer-data'
-          $installer = (Resolve-Path release/erp-v7/ERP-Windows-V7-Test.exe).Path
+          $env:GOODS_WORKSPACE_DATA_DIR = Join-Path $env:RUNNER_TEMP 'erp-v7-1-installer-data'
+          $installer = (Resolve-Path release/erp-v7/ERP-Windows-V7.1-Test.exe).Path
           $proc = Start-Process -FilePath $installer -ArgumentList @('/S', "/D=$target") -Wait -PassThru
           if ($proc.ExitCode -ne 0) { throw "Installer failed: $($proc.ExitCode)" }
           $env:GOODS_ERP_TEST_EXECUTABLE = Join-Path $target 'GoodsWorkspace ERP Test.exe'
@@ -84,9 +84,9 @@ jobs:
       - name: Upload installer only after all checks succeed
         uses: actions/upload-artifact@v4
         with:
-          name: ERP-Windows-V7-Test
+          name: ERP-Windows-V7.1-Test
           path: |
-            release/erp-v7/ERP-Windows-V7-Test.exe
+            release/erp-v7/ERP-Windows-V7.1-Test.exe
             verification/erp-cloud-ui/installer.json
           if-no-files-found: error
           retention-days: 7
@@ -94,7 +94,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ERP-V7-Installer-Validation
+          name: ERP-V7.1-Installer-Validation
           path: |
             verification/erp-cloud-ui/*.json
             verification/erp-cloud-ui/*.png

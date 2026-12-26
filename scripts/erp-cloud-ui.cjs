@@ -97,6 +97,59 @@ async function main() {
     await checkpoint('Electron desktop opened with empty independent store; update/shop/publish/model IPC rejected');
     await screenshot('01-empty-library');
 
+    // The real startup dialog is exercised with a deterministic 16-item report.
+    // This does not access any real browser, shop, or system diagnostics.
+    const fixture = {
+      verdict: 'warn', createdAt: new Date().toISOString(),
+      items: Array.from({ length: 16 }, (_, i) => ({
+        key: 'ci-' + i, label: '测试项目 ' + (i + 1),
+        status: i >= 14 ? 'warn' : 'ok',
+        detail: '离线界面测试记录 ' + (i + 1),
+        ...(i >= 14 ? { hint: '请检查测试说明' } : {}),
+      })),
+    };
+    const originalSize = await app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0];
+      const size = win.getSize();
+      if (win.isMaximized()) win.unmaximize();
+      win.setSize(1024, 680);
+      return size;
+    });
+    await app.evaluate(({ BrowserWindow }, report) => BrowserWindow.getAllWindows()[0].webContents.send('env:notice', report), fixture);
+    const envDialog = page.getByRole('dialog', { name: '运行环境自检' });
+    await envDialog.waitFor();
+    assert.equal(await envDialog.locator('.env-check-item').count(), 16);
+    assert.ok((await envDialog.locator('.env-check-item').first().innerText()).includes('测试项目 15'));
+    assert.equal(await envDialog.getByRole('button', { name: '修复浏览器连接' }).count(), 0);
+    const body = envDialog.locator('.env-modal-body');
+    const dimensions = await body.evaluate(el => ({
+      scrollHeight: el.scrollHeight, clientHeight: el.clientHeight,
+      listHeight: el.querySelector('ul').clientHeight, listScroll: el.querySelector('ul').scrollHeight,
+    }));
+    assert.ok(dimensions.scrollHeight > dimensions.clientHeight, JSON.stringify(dimensions));
+    assert.ok(dimensions.listScroll <= dimensions.listHeight + 2, JSON.stringify(dimensions));
+    await screenshot('01a-env-warnings-first');
+    await body.hover();
+    await page.mouse.wheel(0, 3000);
+    await page.waitForFunction(() => {
+      const el = document.querySelector('.env-modal-body');
+      return el && el.scrollTop > 0 && el.scrollHeight - el.clientHeight - el.scrollTop < 4;
+    });
+    await screenshot('01b-env-bottom');
+    const remaining = await body.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+    assert.ok(remaining < 4);
+    await envDialog.getByRole('button', { name: '复制报告', exact: true }).click();
+    await envDialog.getByRole('button', { name: '已复制报告' }).waitFor();
+    const clip = await app.evaluate(({ clipboard }) => clipboard.readText());
+    assert.ok(clip.includes('[注意] 测试项目 16') && clip.includes('[正常] 测试项目 1'));
+    await envDialog.getByRole('button', { name: '报告文本' }).click();
+    const area = envDialog.getByRole('textbox', { name: '完整自检报告' });
+    assert.equal((await area.inputValue()).replace(/\r\n/g,'\n'), clip.replace(/\r\n/g,'\n'));
+    await screenshot('01c-env-report-text');
+    await envDialog.getByRole('button', { name: '关闭运行环境自检' }).click();
+    await envDialog.waitFor({ state: 'hidden' });
+    await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setSize(...size), originalSize);
+    await checkpoint('Environment report: all 16 rows scroll, warnings first, real native clipboard and selectable text');
     await page.getByRole('button', { name: '新建商品', exact: true }).click();
     const editor = page.getByRole('dialog', { name: '编辑商品资料' });
     await editor.getByLabel('商品编码', { exact: true }).fill(code);

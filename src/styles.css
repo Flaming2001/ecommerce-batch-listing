@@ -8253,10 +8253,49 @@ button.collection-thumbnail:hover {
 /* ==========================================================================
    运行环境自检弹窗美化：顶部结论横幅 + 统一清单卡片 + 清晰语义层次
    ========================================================================== */
+dialog.env-check-modal[open] {
+  display: flex;
+  flex-direction: column;
+  width: 600px;
+  max-height: calc(100dvh - 40px);
+  overflow: hidden;
+}
+.env-check-modal > .modal-head,
+.env-check-modal > .modal-foot {
+  flex: 0 0 auto;
+}
+.env-check-modal > .modal-foot {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.env-report-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
 .env-modal-body {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   gap: 14px;
+}
+.env-modal-body > * {
+  flex-shrink: 0;
+}
+.env-report-text {
+  display: grid;
+  gap: 6px;
+}
+.env-report-text textarea {
+  width: 100%;
+  min-height: 120px;
+  resize: vertical;
+  white-space: pre-wrap;
+  user-select: text;
 }
 
 .env-loading-state {
