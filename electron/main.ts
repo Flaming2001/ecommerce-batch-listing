@@ -857,12 +857,12 @@ else {
       // 更新后旧守护进程常与新扩展版本不一致，这里一键重启（只动本机服务，不碰用户扩展）。
       handler('browser:repair', () => bridgeSetup.repair(), true);
       handler('env:check', () => envReport());
-      handler('env:copy-report', (text: unknown) => {
+      handler('env:copy-report', async (text: unknown) => {
         if (typeof text !== 'string' || !text.trim() || text.length > 65536)
           throw Error('自检报告文本为空或过长');
-        clipboard.writeText(text);
+        await clipboard.writeText(text);
         const normalize = (value: string) => value.replace(/\r\n/g, '\n');
-        if (normalize(clipboard.readText()) !== normalize(text))
+        if (normalize(await clipboard.readText()) !== normalize(text))
           throw Error('未能写入系统剪贴板');
       });
       // 隔离测试：临时目录 + 零网络，只证明「离线部分没坏」。需要登录态的用例会明确标成跳过。
