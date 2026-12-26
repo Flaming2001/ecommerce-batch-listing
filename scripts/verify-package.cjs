@@ -27,9 +27,11 @@ for (const name of ['LICENSE', 'NOTICE']) {
   assert.ok(fs.readFileSync(unpacked).equals(fs.readFileSync(name)), `随包许可文件不一致：${name}`);
   files.push(name);
 }
+// ASAR 3.x traverses directories using the native path separator.
+// Keep native paths for Windows as well as macOS; compare every file byte-for-byte.
 for (const file of files)
   assert.ok(
-    asar.extractFile(archive, file.replaceAll(path.sep, '/')).equals(fs.readFileSync(file)),
+    asar.extractFile(archive, path.normalize(file)).equals(fs.readFileSync(file)),
     file,
   );
 const built = JSON.parse(asar.extractFile(archive, 'package.json').toString());
