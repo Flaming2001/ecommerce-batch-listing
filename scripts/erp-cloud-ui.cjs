@@ -12,8 +12,8 @@ const root = path.resolve(__dirname, '..');
 const reportDir = path.join(root, 'verification', 'erp-cloud-ui');
 const code = 'ERP-CI-001';
 const name = '测试遥控器';
-let facts = '黑白两色\n四向按键';
-const initialFacts = facts;
+const initialFacts = '黑白两色\n四向按键';
+const facts = initialFacts + '\n型号：T01';
 const title = name + ' 黑白两色 四向按键 型号：T01';
 const passed = [];
 const pageErrors = [];
@@ -115,7 +115,6 @@ async function main() {
     await value(model, 'T01');
     await value(assistant.getByLabel('档案参数-充电接口'), '');
     await profile.selectOption({ label: '蓝牙遥控器' });
-    facts = initialFacts + '\n型号：T01';
     await value(assistant.getByLabel('已确认的参数与卖点（每行一个）'), facts);
     await assistant.getByText('按品类填写参数', { exact: true }).click();
     await assistant.getByRole('button', { name: '本地组合标题', exact: true }).click();
@@ -204,7 +203,7 @@ async function main() {
     const reopenedEditor = page.getByRole('dialog', { name: '编辑商品资料' });
     const reopenedAssistant = reopenedEditor.locator('.erp-product-assistant');
     if ((await reopenedAssistant.getAttribute('open')) === null)
-      await reopenedAssistant.locator('summary').click();
+      await reopenedAssistant.getByText('新品文案助手', { exact: true }).click();
     await value(reopenedAssistant.getByLabel('实际产品名称'), name);
     await value(reopenedAssistant.getByLabel('已确认的参数与卖点（每行一个）'), facts);
     await reopenedEditor.getByRole('tab', { name: /规格与价格/ }).click();
