@@ -5,6 +5,55 @@ import { buildProductBrief, checkTitle, composeLocalTitle, titleUnits, MAX_PRODU
 
 type Patch = Partial<Pick<Product, 'title' | 'erpProductName' | 'erpProductFacts'>>;
 
+const profiles: Record<string, string[]> = {
+  '通用商品': ['型号', '颜色', '材质', '尺寸', '重量', '包装清单'],
+  '蓝牙耳机': ['型号', '佩戴方式', '蓝牙版本', '耳机续航', '充电仓容量', '充电接口'],
+  '蓝牙遥控器': ['型号', '按键布局', '蓝牙版本', '兼容系统', '遥控距离', '充电接口'],
+  '蓝牙音响': ['型号', '额定功率', '蓝牙版本', '播放时长', '输入方式', '充电接口'],
+};
+
+function ParameterFields({ facts, disabled, update }: {
+  facts: string;
+  disabled: boolean;
+  update: (next: string) => void;
+}) {
+  const [profile, setProfile] = useState('通用商品');
+  const lines = facts ? facts.split('\n') : [];
+  return (
+    <details style={{ margin: '12px 0' }}>
+      <summary>按品类填写参数</summary>
+      <p className="quiet-note">只填写已核实的数值和单位。填写后同步到上方卖点，切换模板保留已有内容。其他参数可直接在上方补充。</p>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: 12 }}>
+        <label>参数模板
+          <select value={profile} disabled={disabled} onChange={e => setProfile(e.target.value)}>
+            {Object.keys(profiles).map(key => <option key={key}>{key}</option>)}
+          </select>
+        </label>
+        {profiles[profile].map(field => {
+          const matches = lines.flatMap((line, i) => {
+            const match = line.match(/^\s*([^：:]+?)\s*[：:](.*)$/);
+            return match && match[1] === field ? [{ i, value: match[2] }] : [];
+          });
+          const current = matches[0];
+          return <label key={field}>{field}
+            <input aria-label={'档案参数-' + field} value={current?.value ?? ''}
+              disabled={disabled || matches.length > 1}
+              placeholder={matches.length > 1 ? '请先合并上方同名参数' : '选填'}
+              onChange={e => {
+                const value = e.target.value;
+                const next = lines.slice();
+                const entry = field + '：' + value;
+                if (current) next.splice(current.i, 1, ...(value.trim() ? [entry] : []));
+                else if (value.trim()) next.push(entry);
+                update(next.join('\n'));
+              }} />
+          </label>;
+        })}
+      </div>
+    </details>
+  );
+}
+
 export function ErpProductAssistant({ product, platform, disabled, onChange }: {
   product: Product;
   platform: PlatformId;
@@ -63,6 +112,14 @@ export function ErpProductAssistant({ product, platform, disabled, onChange }: {
             onChange={(e) => { reset(); onChange({ erpProductFacts: e.target.value }); }} />
         </label>
       </div>
+      <ParameterFields facts={product.erpProductFacts || ''} disabled={disabled || working} update={next => {
+        if (next.length > MAX_FACTS_LENGTH) {
+          setError('参数与卖点合计不能超过 ' + MAX_FACTS_LENGTH + ' 个字符，请先精简。');
+          return;
+        }
+        reset();
+        onChange({ erpProductFacts: next });
+      }} />
       <button type="button" className="button" disabled={disabled || working} onClick={() => void generate(false)}>本地组合标题</button>
       <button type="button" className="button primary" disabled={disabled || working} onClick={() => void generate(true)}>{working ? '正在生成…' : 'AI 生成标题'}</button>
       {error ? <p role="alert" className="error-message">{error}</p> : null}
